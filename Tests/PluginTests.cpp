@@ -546,3 +546,42 @@ TEST_CASE ("Editor shows every button's MIDI trigger at once", "[plugin][editor]
 
     proc->editorBeingDeleted (editor.get());
 }
+
+TEST_CASE ("Number keys and the numpad select buttons", "[plugin][editor]")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+
+    auto proc = makeProcessor ([] (auto& p) { p.setActivePreset (doubler); });
+    std::unique_ptr<juce::AudioProcessorEditor> editor (proc->createEditorIfNeeded());
+    REQUIRE (editor != nullptr);
+    CHECK (editor->getWantsKeyboardFocus());
+
+    auto press = [&] (int code, juce::juce_wchar character = 0, juce::ModifierKeys mods = {})
+    {
+        return editor->keyPressed (juce::KeyPress (code, mods, character));
+    };
+
+    CHECK (press (juce::KeyPress::numberPad3, '3'));
+    CHECK (proc->getActivePreset() == fifthUp);
+
+    CHECK (press ('8', '8')); // top-row digit
+    CHECK (proc->getActivePreset() == power);
+
+    CHECK (press (juce::KeyPress::numberPadAdd, '+')); // wraps from 8 to 1
+    CHECK (proc->getActivePreset() == doubler);
+
+    CHECK (press (juce::KeyPress::numberPadSubtract, '-')); // wraps from 1 to 8
+    CHECK (proc->getActivePreset() == power);
+
+    CHECK (press (juce::KeyPress::numberPad6, '6'));
+    CHECK (proc->getActivePreset() == octaveDown);
+
+    // Keys the plugin does not use, and shortcuts, are left to the host.
+    CHECK_FALSE (press ('9', '9'));
+    CHECK_FALSE (press (juce::KeyPress::numberPad0, '0'));
+    CHECK_FALSE (press (juce::KeyPress::spaceKey, ' '));
+    CHECK_FALSE (press ('2', '2', juce::ModifierKeys::commandModifier));
+    CHECK (proc->getActivePreset() == octaveDown);
+
+    proc->editorBeingDeleted (editor.get());
+}

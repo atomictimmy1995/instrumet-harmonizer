@@ -59,6 +59,10 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
 
+    /** Keys 1-8 (top row or numpad) select a button, + and - step to the next or
+        previous one. Other keys, and keys with Cmd/Ctrl/Alt held, go to the host. */
+    bool keyPressed (const juce::KeyPress&) override;
+
     /** Pulls the latest tracking data and button state from the processor and
         repaints. Called by the timer; public so tests can drive it without a
         message loop. */

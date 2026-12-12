@@ -28,6 +28,12 @@ Formats: **VST3**, **AU** (macOS), and a **Standalone** app. Built with
 - **Live** (on by default): you hear your own sound with no delay; the harmonies come
   about 21 ms later. Turn it off when mixing: your sound is then delayed by the same
   amount and the delay is reported to the DAW, so everything lines up exactly.
+- **Computer keyboard or numpad**: with the plugin window focused, keys **1-8** (top
+  row or numpad) select buttons 1-8, and **+** / **-** step to the next or previous
+  button. Other keys and shortcuts (Cmd/Ctrl/Alt) still go to your DAW. A DAW only sends
+  keys to a plugin whose window is in front; to use a numpad while working in the DAW,
+  turn on its computer-keyboard-as-MIDI mode (Logic: Musical Typing; Ableton: Computer
+  MIDI Keyboard) and **Learn** the keys as MIDI notes instead.
 - **Edit button N** (the active button): rename it, pick each voice's interval (Off, or
   -24 to +24 semitones), or **Reset button** to its default. Click a button to edit it;
   you hear your changes straight away.
@@ -124,7 +130,7 @@ cd build && ctest -C Release --output-on-failure
   Live and aligned modes (including the latency reported to the host), silence,
   settings, edited and renamed buttons and MIDI assignments surviving save/reload, the
   tuner, MIDI switching and MIDI learn, the Sensitivity control, and the editor's
-  button-editing controls and MIDI rows.
+  button-editing controls, MIDI rows and number-key switching.
   On Linux without a screen, run it with `xvfb-run -a`. Set `IH_SNAPSHOT_DIR` to a
   folder to save a screenshot of the plugin window there.
 

@@ -54,7 +54,7 @@ juce_add_plugin(InstrumentHarmonizer
     NEEDS_MIDI_INPUT         TRUE
     NEEDS_MIDI_OUTPUT        FALSE
     IS_MIDI_EFFECT           FALSE
-    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS TRUE
     COPY_PLUGIN_AFTER_BUILD  FALSE
     VST3_CATEGORIES          Fx Pitch Shift
     AU_MAIN_TYPE             kAudioUnitType_MusicEffect)

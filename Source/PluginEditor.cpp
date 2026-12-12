@@ -147,6 +147,7 @@ InstrumentHarmonizerEditor::InstrumentHarmonizerEditor (InstrumentHarmonizerProc
       processorRef (p)
 {
     setLookAndFeel (&lookAndFeel);
+    setWantsKeyboardFocus (true); // for the number keys; see keyPressed()
 
     for (int i = 0; i < ih::numPresets; ++i)
     {
@@ -270,6 +271,35 @@ void InstrumentHarmonizerEditor::addKnob (juce::Slider& slider, juce::Label& lab
     label.setJustificationType (juce::Justification::centred);
     label.setColour (juce::Label::textColourId, dimText);
     addAndMakeVisible (label);
+}
+
+bool InstrumentHarmonizerEditor::keyPressed (const juce::KeyPress& key)
+{
+    const auto mods = key.getModifiers();
+    if (mods.isCommandDown() || mods.isCtrlDown() || mods.isAltDown())
+        return false; // leave shortcuts such as Cmd+1 to the host
+
+    const auto code = key.getKeyCode();
+    const auto character = key.getTextCharacter();
+    int preset = -1;
+
+    for (int i = 0; i < ih::numPresets; ++i)
+        if (code == juce::KeyPress::numberPad1 + i || character == static_cast<juce::juce_wchar> ('1' + i))
+            preset = i;
+
+    const auto current = processorRef.getActivePreset();
+    if (code == juce::KeyPress::numberPadAdd || character == '+' || character == '=')
+        preset = ih::presetForTarget (ih::midiTargetNext, current);
+    else if (code == juce::KeyPress::numberPadSubtract || character == '-')
+        preset = ih::presetForTarget (ih::midiTargetPrevious, current);
+
+    if (preset < 0)
+        return false;
+
+    commitName();
+    processorRef.setActivePreset (preset);
+    updateTracking();
+    return true;
 }
 
 void InstrumentHarmonizerEditor::commitName()
@@ -401,8 +431,12 @@ void InstrumentHarmonizerEditor::paint (juce::Graphics& g)
 
     g.setColour (dimText);
     g.setFont (juce::FontOptions (13.0f));
-    g.drawText ("Harmony buttons", presetButtons[0].getBounds().translated (0, -22).withHeight (18).withWidth (200),
-                juce::Justification::centredLeft);
+    {
+        const auto caption = presetButtons[0].getBounds().getUnion (presetButtons[3].getBounds())
+                                 .translated (0, -22).withHeight (18).reduced (4, 0);
+        g.drawText ("Harmony buttons", caption, juce::Justification::centredLeft);
+        g.drawText ("Keyboard or numpad: 1-8 select, + / - step", caption, juce::Justification::centredRight);
+    }
 
     // Edit and MIDI panels.
     for (auto r : { editArea, midiArea })
