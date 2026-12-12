@@ -1,0 +1,252 @@
+#include "TestSignals.h"
+
+#include "dsp/Fft.h"
+#include "dsp/NoteUtils.h"
+#include "dsp/PitchDetector.h"
+#include "dsp/PsolaEngine.h"
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+
+#include <cmath>
+#include <complex>
+#include <vector>
+
+using namespace testsignals;
+
+namespace
+{
+constexpr double sr = 48000.0;
+constexpr int length = 48000;          // one second
+constexpr int steadyStart = 20000;     // well after start-up and latency
+constexpr int steadyLength = 24000;
+
+struct Rendered
+{
+    std::vector<float> wet, dry;
+    int latency = 0;
+};
+
+Rendered shift (const std::vector<float>& input, double semitones, int blockSize = 256)
+{
+    ih::PsolaEngine engine;
+    engine.prepare (sr);
+    engine.setVoiceRatio (0, static_cast<float> (std::pow (2.0, semitones / 12.0)));
+
+    Rendered r;
+    r.wet.assign (input.size(), 0.0f);
+    r.dry.assign (input.size(), 0.0f);
+    r.latency = engine.getLatencySamples();
+
+    for (size_t pos = 0; pos < input.size(); pos += static_cast<size_t> (blockSize))
+    {
+        const auto n = static_cast<int> (std::min (static_cast<size_t> (blockSize), input.size() - pos));
+        float* outs[] = { r.wet.data() + pos };
+        engine.process (input.data() + pos, n, outs, 1, r.dry.data() + pos);
+    }
+    return r;
+}
+
+std::vector<float> steady (const std::vector<float>& x)
+{
+    return { x.begin() + steadyStart, x.begin() + steadyStart + steadyLength };
+}
+
+ih::PitchResult detectWide (const std::vector<float>& x)
+{
+    ih::PitchDetectorSettings settings;
+    settings.minFrequency = 70.0f;
+    settings.maxFrequency = 2000.0f;
+    ih::PitchDetector detector;
+    detector.prepare (sr, settings);
+    return detector.analyse (x.data() + steadyStart + steadyLength / 2);
+}
+
+/** Spectral centroid in Hz: a measure of how bright a sound is. */
+double spectralCentroid (const std::vector<float>& x)
+{
+    constexpr int order = 14;
+    ih::Fft fft;
+    fft.prepare (order);
+    const int n = fft.getSize();
+
+    std::vector<std::complex<float>> buf (static_cast<size_t> (n));
+    for (int i = 0; i < n; ++i)
+    {
+        const auto w = 0.5f - 0.5f * std::cos (6.2831853f * static_cast<float> (i) / static_cast<float> (n - 1));
+        buf[static_cast<size_t> (i)] = { x[static_cast<size_t> (i)] * w, 0.0f };
+    }
+    fft.perform (buf.data(), false);
+
+    double num = 0.0, den = 0.0;
+    for (int k = 1; k < n / 2; ++k)
+    {
+        const double mag = std::abs (buf[static_cast<size_t> (k)]);
+        num += k * sr / n * mag;
+        den += mag;
+    }
+    return num / den;
+}
+
+double levelDb (const std::vector<float>& x, const std::vector<float>& reference)
+{
+    return 20.0 * std::log10 (rms (x) / rms (reference));
+}
+
+const std::vector<int> intervals { -12, -7, -5, -3, 3, 4, 5, 7, 12 };
+} // namespace
+
+TEST_CASE ("Unison output reproduces the input", "[psola]")
+{
+    const auto input = harmonicTone (349.23, sr, length, brassSpectrum());
+    const auto r = shift (input, 0.0);
+
+    const auto wet = steady (r.wet);
+    const auto dry = steady (r.dry);
+    std::vector<float> diff (wet.size());
+    for (size_t i = 0; i < wet.size(); ++i)
+        diff[i] = wet[i] - dry[i];
+
+    const auto errorDb = levelDb (diff, dry);
+    INFO ("difference from the input: " << errorDb << " dB");
+    CHECK (errorDb < -30.0);
+}
+
+TEST_CASE ("Dry output is the input delayed by the reported latency", "[psola]")
+{
+    const auto input = whiteNoise (length, 0.2);
+    const auto r = shift (input, 0.0);
+
+    REQUIRE (r.latency > 0);
+    CHECK (1000.0 * r.latency / sr < 25.0); // keep it playable live
+    for (int i = r.latency; i < length; ++i)
+        REQUIRE (r.dry[static_cast<size_t> (i)] == input[static_cast<size_t> (i - r.latency)]);
+}
+
+TEST_CASE ("Shifted output has the target pitch", "[psola]")
+{
+    const double base = GENERATE (233.08, 349.23, 466.16, 698.46); // Bb3, F4, Bb4, F5
+
+    for (int semitones : intervals)
+    {
+        const double target = base * std::pow (2.0, semitones / 12.0);
+        if (target > 1600.0)
+            continue;
+
+        const auto r = shift (harmonicTone (base, sr, length, brassSpectrum(), static_cast<unsigned> (semitones + 50)), semitones);
+        const auto result = detectWide (r.wet);
+
+        INFO ("base " << base << " Hz, " << semitones << " semitones: got " << result.frequency << " Hz, want " << target);
+        REQUIRE (result.voiced);
+        CHECK (std::abs (ih::centsBetween (result.frequency, static_cast<float> (target))) < 10.0f);
+    }
+}
+
+TEST_CASE ("Shifting keeps the tone: the formant stays put", "[psola]")
+{
+    // With plain resampling the whole spectrum moves by the pitch ratio, so the
+    // tone changes (the "chipmunk" effect). PSOLA should keep the brightness.
+    const double base = GENERATE (233.08, 349.23, 466.16);
+
+    const auto input = harmonicTone (base, sr, length, formantSpectrum (base));
+    const auto inputCentroid = spectralCentroid (steady (input));
+
+    for (int semitones : intervals)
+    {
+        const auto r = shift (input, semitones);
+        const auto ratio = spectralCentroid (steady (r.wet)) / inputCentroid;
+        const auto resampleRatio = std::pow (2.0, semitones / 12.0);
+
+        INFO ("base " << base << " Hz, " << semitones << " semitones: brightness x" << ratio
+              << " (resampling would give x" << resampleRatio << ")");
+        CHECK (ratio > 0.8);
+        CHECK (ratio < 1.2);
+        if (std::abs (semitones) >= 5)
+            CHECK (std::abs (std::log (ratio)) < 0.5 * std::abs (std::log (resampleRatio)));
+    }
+}
+
+TEST_CASE ("Shifted output keeps roughly the input level", "[psola]")
+{
+    const double base = GENERATE (233.08, 349.23, 466.16);
+    const auto input = harmonicTone (base, sr, length, brassSpectrum());
+
+    for (int semitones : intervals)
+    {
+        const auto r = shift (input, semitones);
+        const auto db = levelDb (steady (r.wet), steady (r.dry));
+        INFO ("base " << base << " Hz, " << semitones << " semitones: " << db << " dB");
+        CHECK (std::abs (db) < 3.0);
+    }
+}
+
+TEST_CASE ("Shifted output has no clicks", "[psola]")
+{
+    // A pure tone shifted to 554 Hz: no sample-to-sample step may be much larger
+    // than the steepest slope of a clean 554 Hz sine at the same level.
+    const auto r = shift (sine (440.0, sr, length), 4.0);
+    const auto wet = steady (r.wet);
+
+    float peak = 0.0f, maxStep = 0.0f;
+    for (size_t i = 1; i < wet.size(); ++i)
+    {
+        peak = std::max (peak, std::abs (wet[i]));
+        maxStep = std::max (maxStep, std::abs (wet[i] - wet[i - 1]));
+    }
+
+    const auto cleanStep = static_cast<float> (twoPi * 440.0 * std::pow (2.0, 4.0 / 12.0) / sr) * peak;
+    INFO ("largest step " << maxStep << ", clean sine " << cleanStep);
+    CHECK (maxStep < 1.3f * cleanStep);
+}
+
+TEST_CASE ("Silence in gives silence out, and the voice fades after a note ends", "[psola]")
+{
+    const auto silent = shift (std::vector<float> (static_cast<size_t> (length), 0.0f), 7.0);
+    for (auto v : silent.wet)
+        REQUIRE (v == 0.0f);
+
+    auto input = harmonicTone (349.23, sr, length, brassSpectrum());
+    std::fill (input.begin() + length / 2, input.end(), 0.0f);
+    const auto r = shift (input, 7.0);
+
+    // Allow the latency plus one analysis window for the tracker to notice the silence.
+    const auto quietFrom = static_cast<size_t> (length / 2 + r.latency + 2048);
+    float tail = 0.0f;
+    for (size_t i = quietFrom; i < r.wet.size(); ++i)
+        tail = std::max (tail, std::abs (r.wet[i]));
+    CHECK (tail < 1.0e-4f);
+}
+
+TEST_CASE ("The voice follows a note change", "[psola]")
+{
+    auto input = harmonicTone (440.0, sr, length / 2, brassSpectrum(), 1);
+    const auto second = harmonicTone (523.25, sr, length, brassSpectrum(), 2);
+    input.insert (input.end(), second.begin(), second.end());
+
+    const auto r = shift (input, 4.0);
+
+    ih::PitchDetectorSettings settings;
+    settings.minFrequency = 70.0f;
+    ih::PitchDetector detector;
+    detector.prepare (sr, settings);
+
+    const auto before = detector.analyse (r.wet.data() + length / 2 - 4096);
+    const auto after  = detector.analyse (r.wet.data() + length);
+
+    CHECK (std::abs (ih::centsBetween (before.frequency, 554.37f)) < 10.0f);
+    CHECK (std::abs (ih::centsBetween (after.frequency, 659.26f)) < 10.0f);
+}
+
+TEST_CASE ("Output does not depend on the host block size", "[psola]")
+{
+    const auto input = harmonicTone (392.0, sr, length / 2, brassSpectrum());
+    const auto reference = shift (input, 5.0, 256);
+
+    for (int blockSize : { 1, 32, 333, 1024, 4096 })
+    {
+        const auto r = shift (input, 5.0, blockSize);
+        INFO ("block size " << blockSize);
+        REQUIRE (r.wet == reference.wet);
+        REQUIRE (r.dry == reference.dry);
+    }
+}

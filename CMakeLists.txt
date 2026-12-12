@@ -23,7 +23,10 @@ FetchContent_MakeAvailable(JUCE)
 add_library(ih_dsp STATIC
     Source/dsp/Fft.cpp
     Source/dsp/PitchDetector.cpp
-    Source/dsp/PitchTracker.cpp)
+    Source/dsp/PitchTracker.cpp
+    Source/dsp/PitchMarker.cpp
+    Source/dsp/PsolaShifter.cpp
+    Source/dsp/PsolaEngine.cpp)
 target_include_directories(ih_dsp PUBLIC Source)
 set_target_properties(ih_dsp PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(MSVC)
@@ -40,6 +43,7 @@ endif()
 juce_add_plugin(InstrumentHarmonizer
     COMPANY_NAME             "Instrument Harmonizer"
     PRODUCT_NAME             "Instrument Harmonizer"
+    BUNDLE_ID                com.instrumentharmonizer.plugin
     PLUGIN_MANUFACTURER_CODE Ihrm
     PLUGIN_CODE              Ihz1
     FORMATS                  ${IH_FORMATS}
@@ -71,6 +75,10 @@ target_link_libraries(InstrumentHarmonizer
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags)
 
+# Writes example WAV files: a synthetic brass phrase and a few harmonies.
+add_executable(ih_render_demo Tools/RenderDemo.cpp)
+target_link_libraries(ih_render_demo PRIVATE ih_dsp)
+
 option(IH_BUILD_TESTS "Build the unit tests" ON)
 if(IH_BUILD_TESTS)
     FetchContent_Declare(
@@ -82,7 +90,7 @@ if(IH_BUILD_TESTS)
     FetchContent_MakeAvailable(Catch2)
 
     enable_testing()
-    add_executable(ih_tests Tests/PitchDetectorTests.cpp)
+    add_executable(ih_tests Tests/PitchDetectorTests.cpp Tests/PsolaTests.cpp)
     target_include_directories(ih_tests PRIVATE Tests)
     target_link_libraries(ih_tests PRIVATE ih_dsp Catch2::Catch2WithMain)
 
@@ -98,5 +106,9 @@ if(IH_BUILD_TESTS)
         juce::juce_audio_utils
         juce::juce_dsp
         Catch2::Catch2WithMain)
+    # The tests compare samples exactly on purpose (pass-through must be bit-exact).
+    if(NOT MSVC)
+        set_source_files_properties(Tests/PluginTests.cpp PROPERTIES COMPILE_OPTIONS -Wno-float-equal)
+    endif()
     catch_discover_tests(ih_plugin_tests)
 endif()

@@ -65,7 +65,12 @@ Buttons (UI / MIDI CC / keyswitch) ─► active preset → interval per voice (
 - [x] Step 2: `PitchDetector` (MPM, FFT autocorrelation), `PitchTracker` (streaming), wired into the
   processor with a tuner readout. Worst error on the test tones is about 1 cent, against a 10-cent limit.
   The window is 1024 samples at 44.1/48 kHz (about 21 ms).
-- [ ] Step 3: `PitchMarker` + `PsolaShifter`.
+- [x] Step 3: `PitchMarker`, `PsolaShifter`, `PsolaEngine` (tracker + marks + up to 4 voices,
+  processed in hop-aligned chunks so output is independent of host block size). Latency is
+  3 x the longest period + 4 samples, which is 994 samples (20.7 ms) at 48 kHz. Measured: pitch within
+  about 2 cents, brightness within about 15%, level within about 2 dB for notes up to Bb4. Plus the
+  `ih_render_demo` tool for listening examples.
+- [ ] Step 4: `Voice` (detune, delay, pan, level) + `Presets` + processor wiring.
 
 ## Step 1 details (done)
 The goal is a pass-through plugin that compiles as VST3 and Standalone on Linux here. The CMake is written so the same project builds VST3 and AU on macOS and VST3 on Windows.

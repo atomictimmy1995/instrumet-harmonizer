@@ -24,6 +24,9 @@ public:
     int getWindowSize() const noexcept { return detector.getWindowSize(); }
     int getHopSize() const noexcept { return hop; }
 
+    /** Samples to feed before the next analysis runs (on the last of them). */
+    int samplesUntilNextAnalysis() const noexcept { return hop - sinceLastAnalysis; }
+
 private:
     PitchDetector detector;
     std::vector<float> ring;

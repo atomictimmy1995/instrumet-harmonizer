@@ -80,3 +80,22 @@ inline std::vector<float> whiteNoise (int numSamples, double level, unsigned see
 }
 
 } // namespace testsignals
+
+namespace testsignals
+{
+
+/** Harmonic amplitudes for a tone whose spectrum has one fixed resonance (a
+    "formant"), like the bell and mouthpiece resonance of a brass instrument.
+    The resonance stays at the same frequency whatever the fundamental is. */
+inline std::vector<double> formantSpectrum (double fundamental, double formantHz = 1500.0, double width = 500.0)
+{
+    std::vector<double> amplitudes;
+    for (int k = 1; k <= 40; ++k)
+    {
+        const double f = fundamental * k;
+        amplitudes.push_back (std::exp (-std::pow ((f - formantHz) / width, 2.0)) + 0.03);
+    }
+    return amplitudes;
+}
+
+} // namespace testsignals
