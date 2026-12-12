@@ -9,6 +9,11 @@ namespace
 const juce::Identifier presetsTreeId ("PRESETS");
 const juce::Identifier presetTreeId ("PRESET");
 const juce::Identifier nameId ("name");
+const juce::Identifier midiTreeId ("MIDI");
+
+constexpr int maxNameLength = 24;
+
+juce::Identifier midiTargetId (int target) { return juce::Identifier ("target" + juce::String (target + 1)); }
 
 juce::Identifier intervalId (int voice) { return juce::Identifier ("voice" + juce::String (voice + 1)); }
 
@@ -48,6 +53,7 @@ InstrumentHarmonizerProcessor::InstrumentHarmonizerProcessor()
     harmonyParam  = state.getRawParameterValue (ParamIDs::harmony);
     humanizeParam = state.getRawParameterValue (ParamIDs::humanize);
     liveParam     = state.getRawParameterValue (ParamIDs::live);
+    sensitivityParam = state.getRawParameterValue (ParamIDs::sensitivity);
     for (int v = 0; v < ih::voicesPerPreset; ++v)
     {
         voiceLevelParams[static_cast<size_t> (v)] = state.getRawParameterValue (ParamIDs::voiceLevel (v));
@@ -56,6 +62,8 @@ InstrumentHarmonizerProcessor::InstrumentHarmonizerProcessor()
 
     ensurePresetTree();
     loadPresetsFromState();
+    ensureMidiTree();
+    loadMidiFromState();
 
     state.addParameterListener (ParamIDs::live, this);
 }
@@ -82,6 +90,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout InstrumentHarmonizerProcesso
     layout.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { ParamIDs::humanize, 1 }, "Humanize",
                                                              juce::NormalisableRange<float> (0.0f, 1.0f), 0.3f, percent()));
     layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { ParamIDs::live, 1 }, "Live (no dry delay)", true));
+    layout.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { ParamIDs::sensitivity, 1 }, "Tracking sensitivity",
+                                                             juce::NormalisableRange<float> (0.0f, 1.0f), 0.5f, percent()));
 
     for (int v = 0; v < ih::voicesPerPreset; ++v)
     {
@@ -148,6 +158,23 @@ juce::String InstrumentHarmonizerProcessor::getPresetName (int preset) const
     return state.state.getChildWithName (presetsTreeId).getChild (preset).getProperty (nameId).toString();
 }
 
+void InstrumentHarmonizerProcessor::setPresetName (int preset, const juce::String& name)
+{
+    if (preset < 0 || preset >= ih::numPresets)
+        return;
+    getPresetTree().getChild (preset).setProperty (nameId, name.trim().substring (0, maxNameLength), nullptr);
+}
+
+void InstrumentHarmonizerProcessor::resetPreset (int preset)
+{
+    if (preset < 0 || preset >= ih::numPresets)
+        return;
+    const auto defaults = ih::defaultPresets()[static_cast<size_t> (preset)];
+    setPresetName (preset, defaults.name);
+    for (int v = 0; v < ih::voicesPerPreset; ++v)
+        setPresetInterval (preset, v, defaults.intervals[static_cast<size_t> (v)]);
+}
+
 int InstrumentHarmonizerProcessor::getPresetInterval (int preset, int voice) const noexcept
 {
     if (preset < 0 || preset >= ih::numPresets || voice < 0 || voice >= ih::voicesPerPreset)
@@ -166,6 +193,119 @@ void InstrumentHarmonizerProcessor::setPresetInterval (int preset, int voice, in
 }
 
 //==============================================================================
+juce::ValueTree InstrumentHarmonizerProcessor::getMidiTree()
+{
+    return state.state.getChildWithName (midiTreeId);
+}
+
+void InstrumentHarmonizerProcessor::ensureMidiTree()
+{
+    if (getMidiTree().isValid())
+        return;
+
+    juce::ValueTree tree (midiTreeId);
+    const auto defaults = ih::defaultMidiBindings();
+    for (int t = 0; t < ih::numMidiTargets; ++t)
+        tree.setProperty (midiTargetId (t), defaults[static_cast<size_t> (t)], nullptr);
+    state.state.appendChild (tree, nullptr);
+}
+
+void InstrumentHarmonizerProcessor::loadMidiFromState()
+{
+    const auto tree = getMidiTree();
+    const auto defaults = ih::defaultMidiBindings();
+    ih::MidiBindings bindings {};
+    bindings.fill (ih::bindingNone);
+    for (int t = 0; t < ih::numMidiTargets; ++t)
+    {
+        const auto value = tree.getProperty (midiTargetId (t), defaults[static_cast<size_t> (t)]);
+        ih::assignBinding (bindings, t, static_cast<int> (value));
+    }
+    for (int t = 0; t < ih::numMidiTargets; ++t)
+        midiBindings[static_cast<size_t> (t)].store (bindings[static_cast<size_t> (t)]);
+}
+
+int InstrumentHarmonizerProcessor::getMidiBinding (int target) const noexcept
+{
+    if (target < 0 || target >= ih::numMidiTargets)
+        return ih::bindingNone;
+    return midiBindings[static_cast<size_t> (target)].load();
+}
+
+void InstrumentHarmonizerProcessor::setMidiBinding (int target, int binding)
+{
+    if (target < 0 || target >= ih::numMidiTargets)
+        return;
+
+    ih::MidiBindings bindings {};
+    for (int t = 0; t < ih::numMidiTargets; ++t)
+        bindings[static_cast<size_t> (t)] = midiBindings[static_cast<size_t> (t)].load();
+    ih::assignBinding (bindings, target, binding);
+
+    auto tree = getMidiTree();
+    for (int t = 0; t < ih::numMidiTargets; ++t)
+    {
+        midiBindings[static_cast<size_t> (t)].store (bindings[static_cast<size_t> (t)]);
+        tree.setProperty (midiTargetId (t), bindings[static_cast<size_t> (t)], nullptr);
+    }
+}
+
+void InstrumentHarmonizerProcessor::startMidiLearn (int target) noexcept
+{
+    midiLearnTarget.store ((target >= 0 && target < ih::numMidiTargets) ? target : -1);
+}
+
+void InstrumentHarmonizerProcessor::handleMidi (const juce::MidiBuffer& midi) noexcept
+{
+    for (const auto metadata : midi)
+    {
+        const auto message = metadata.getMessage();
+
+        if (message.isProgramChange())
+        {
+            const auto program = message.getProgramChangeNumber();
+            if (program < ih::numPresets)
+                setActivePreset (program);
+            continue;
+        }
+
+        int binding = ih::bindingNone;
+        if (message.isNoteOn())
+            binding = midiTriggers.noteOn (message.getNoteNumber());
+        else if (message.isController())
+            binding = midiTriggers.controller (message.getControllerNumber(), message.getControllerValue());
+
+        if (binding == ih::bindingNone)
+            continue;
+
+        // MIDI learn: the trigger is stored on the message thread.
+        auto learning = midiLearnTarget.load();
+        if (learning >= 0 && midiLearnTarget.compare_exchange_strong (learning, -1))
+        {
+            learnedBinding.store (binding);
+            learnedTarget.store (learning);
+            triggerAsyncUpdate();
+            continue;
+        }
+
+        for (int t = 0; t < ih::numMidiTargets; ++t)
+        {
+            if (midiBindings[static_cast<size_t> (t)].load (std::memory_order_relaxed) == binding)
+            {
+                setActivePreset (ih::presetForTarget (t, getActivePreset()));
+                break;
+            }
+        }
+    }
+}
+
+float InstrumentHarmonizerProcessor::clarityThresholdForSensitivity (float sensitivity) noexcept
+{
+    // 0 -> 0.95 (only very clean notes), 0.5 -> 0.80 (the detector's default), 1 -> 0.65.
+    return 0.95f - 0.30f * juce::jlimit (0.0f, 1.0f, sensitivity);
+}
+
+//==============================================================================
 int InstrumentHarmonizerProcessor::reportedLatency() const noexcept
 {
     // In Live mode the dry signal is not delayed, so the host has nothing to compensate.
@@ -181,6 +321,10 @@ void InstrumentHarmonizerProcessor::parameterChanged (const juce::String& parame
 void InstrumentHarmonizerProcessor::handleAsyncUpdate()
 {
     setLatencySamples (reportedLatency());
+
+    const auto target = learnedTarget.exchange (-1);
+    if (target >= 0)
+        setMidiBinding (target, learnedBinding.load());
 }
 
 void InstrumentHarmonizerProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
@@ -203,6 +347,7 @@ void InstrumentHarmonizerProcessor::prepareToPlay (double sampleRate, int sample
     for (auto& d : dryDelay)
         d.assign (static_cast<size_t> (juce::jmax (1, engine.getLatencySamples())), 0.0f);
     dryDelayPos = 0;
+    midiTriggers.reset();
 
     dryGain.reset (sampleRate, 0.02);
     dryGain.setCurrentAndTargetValue (dryParam->load());
@@ -223,7 +368,7 @@ bool InstrumentHarmonizerProcessor::isBusesLayoutSupported (const BusesLayout& l
     return in == juce::AudioChannelSet::mono() || in == juce::AudioChannelSet::stereo();
 }
 
-void InstrumentHarmonizerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+void InstrumentHarmonizerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
 
@@ -236,6 +381,13 @@ void InstrumentHarmonizerProcessor::processBlock (juce::AudioBuffer<float>& buff
 
     if (numIn < 1 || numOut < 2 || monoScratch.empty()) // monoScratch is empty before prepareToPlay()
         return;
+
+    // Button changes from MIDI take effect at the start of the block; the voices
+    // fade over 20 ms anyway, so a few milliseconds of block timing is not heard.
+    handleMidi (midi);
+    midi.clear(); // the plugin does not send MIDI on
+
+    engine.getTracker().getDetector().setClarityThreshold (clarityThresholdForSensitivity (sensitivityParam->load()));
 
     // Apply the current settings to the voices (they smooth every change themselves).
     const auto preset = getActivePreset();
@@ -340,6 +492,8 @@ void InstrumentHarmonizerProcessor::setStateInformation (const void* data, int s
             state.replaceState (juce::ValueTree::fromXml (*xml));
             ensurePresetTree();
             loadPresetsFromState();
+            ensureMidiTree();
+            loadMidiFromState();
             triggerAsyncUpdate(); // the Live setting may have changed the latency
         }
 }

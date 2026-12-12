@@ -28,6 +28,7 @@ add_library(ih_dsp STATIC
     Source/dsp/PsolaShifter.cpp
     Source/dsp/PsolaEngine.cpp
     Source/dsp/Presets.cpp
+    Source/dsp/MidiMap.cpp
     Source/dsp/HarmonyVoice.cpp)
 target_include_directories(ih_dsp PUBLIC Source)
 set_target_properties(ih_dsp PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -100,7 +101,7 @@ if(IH_BUILD_TESTS)
     FetchContent_MakeAvailable(Catch2)
 
     enable_testing()
-    add_executable(ih_tests Tests/PitchDetectorTests.cpp Tests/PsolaTests.cpp Tests/VoiceTests.cpp)
+    add_executable(ih_tests Tests/PitchDetectorTests.cpp Tests/PsolaTests.cpp Tests/VoiceTests.cpp Tests/MidiMapTests.cpp)
     target_include_directories(ih_tests PRIVATE Tests)
     target_link_libraries(ih_tests PRIVATE ih_dsp Catch2::Catch2WithMain)
 

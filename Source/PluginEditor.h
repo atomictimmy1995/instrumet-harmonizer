@@ -21,12 +21,37 @@ private:
     int buttonNumber = 0;
 };
 
+/** Shows one MIDI binding ("Note C2 (36)") with Learn and Clear buttons. */
+class MidiBindingRow final : public juce::Component
+{
+public:
+    MidiBindingRow();
+
+    std::function<void()> onLearn, onClear;
+
+    void setContent (const juce::String& title, const juce::String& binding, bool learning);
+    void resized() override;
+
+private:
+    juce::Label titleLabel, bindingLabel;
+    juce::TextButton learnButton { "Learn" }, clearButton { "Clear" };
+};
+
+/** Draws rotary knobs whose range is centred on zero (pan) as an arc from the
+    middle, so L50 and R50 look equal and opposite. */
+class HarmonizerLookAndFeel final : public juce::LookAndFeel_V4
+{
+public:
+    void drawRotarySlider (juce::Graphics&, int x, int y, int width, int height, float sliderPos,
+                           float startAngle, float endAngle, juce::Slider&) override;
+};
+
 class InstrumentHarmonizerEditor final : public juce::AudioProcessorEditor,
                                          private juce::Timer
 {
 public:
     explicit InstrumentHarmonizerEditor (InstrumentHarmonizerProcessor&);
-    ~InstrumentHarmonizerEditor() override = default;
+    ~InstrumentHarmonizerEditor() override;
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -36,26 +61,44 @@ public:
         message loop. */
     void updateTracking();
 
+    // For tests: the controls that edit the active button.
+    juce::TextEditor& getNameEditor() noexcept { return nameEditor; }
+    juce::ComboBox& getIntervalBox (int voice) noexcept { return intervalBoxes[static_cast<size_t> (voice)]; }
+
 private:
     void timerCallback() override;
     void addKnob (juce::Slider&, juce::Label&, const juce::String& text);
+    void commitName();
+    void toggleLearn (int target);
 
     InstrumentHarmonizerProcessor& processorRef;
+    HarmonizerLookAndFeel lookAndFeel;
 
     std::array<PresetButton, ih::numPresets> presetButtons;
 
-    juce::Slider drySlider, harmonySlider, humanizeSlider;
-    juce::Label dryLabel, harmonyLabel, humanizeLabel;
+    juce::Slider drySlider, harmonySlider, humanizeSlider, sensitivitySlider;
+    juce::Label dryLabel, harmonyLabel, humanizeLabel, sensitivityLabel;
     juce::ToggleButton liveToggle { "Live (no delay on your sound)" };
+
+    // Edit panel for the active button.
+    juce::Label editTitle;
+    juce::TextEditor nameEditor;
+    juce::TextButton resetButton { "Reset button" };
+    std::array<juce::ComboBox, ih::voicesPerPreset> intervalBoxes;
+    std::array<juce::Label, ih::voicesPerPreset> voiceLabels;
+    std::array<juce::Slider, ih::voicesPerPreset> voiceLevelSliders, voicePanSliders;
+    MidiBindingRow buttonMidi, nextMidi, previousMidi;
+    int shownPreset = -1;
 
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ButtonAttachment = juce::AudioProcessorValueTreeState::ButtonAttachment;
-    std::unique_ptr<SliderAttachment> dryAttachment, harmonyAttachment, humanizeAttachment;
+    std::unique_ptr<SliderAttachment> dryAttachment, harmonyAttachment, humanizeAttachment, sensitivityAttachment;
+    std::array<std::unique_ptr<SliderAttachment>, ih::voicesPerPreset> voiceLevelAttachments, voicePanAttachments;
     std::unique_ptr<ButtonAttachment> liveAttachment;
 
     // Tuner and input meter (UI-thread copies of the processor's snapshot).
     InstrumentHarmonizerProcessor::TrackingSnapshot snapshot;
-    juce::Rectangle<int> tunerArea, meterArea;
+    juce::Rectangle<int> tunerArea, meterArea, editArea, midiArea;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (InstrumentHarmonizerEditor)
 };

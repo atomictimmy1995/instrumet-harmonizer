@@ -57,33 +57,199 @@ void PresetButton::paintButton (juce::Graphics& g, bool isMouseOver, bool isButt
 }
 
 //==============================================================================
+void HarmonizerLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height, float sliderPos,
+                                              float startAngle, float endAngle, juce::Slider& slider)
+{
+    if (! (slider.getMinimum() < 0.0 && slider.getMaximum() > 0.0))
+    {
+        LookAndFeel_V4::drawRotarySlider (g, x, y, width, height, sliderPos, startAngle, endAngle, slider);
+        return;
+    }
+
+    // Same look as LookAndFeel_V4, but the value arc starts at the centre (zero).
+    const auto bounds = juce::Rectangle<int> (x, y, width, height).toFloat().reduced (10.0f);
+    const auto radius = juce::jmin (bounds.getWidth(), bounds.getHeight()) / 2.0f;
+    const auto lineW = juce::jmin (8.0f, radius * 0.5f);
+    const auto arcRadius = radius - lineW * 0.5f;
+    const auto centre = bounds.getCentre();
+    const auto toAngle = startAngle + sliderPos * (endAngle - startAngle);
+    const auto zeroPos = static_cast<float> (slider.valueToProportionOfLength (0.0));
+    const auto zeroAngle = startAngle + zeroPos * (endAngle - startAngle);
+    const juce::PathStrokeType stroke (lineW, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+
+    juce::Path background;
+    background.addCentredArc (centre.x, centre.y, arcRadius, arcRadius, 0.0f, startAngle, endAngle, true);
+    g.setColour (slider.findColour (juce::Slider::rotarySliderOutlineColourId));
+    g.strokePath (background, stroke);
+
+    if (std::abs (toAngle - zeroAngle) > 0.001f)
+    {
+        juce::Path value;
+        value.addCentredArc (centre.x, centre.y, arcRadius, arcRadius, 0.0f,
+                             juce::jmin (zeroAngle, toAngle), juce::jmax (zeroAngle, toAngle), true);
+        g.setColour (slider.findColour (juce::Slider::rotarySliderFillColourId));
+        g.strokePath (value, stroke);
+    }
+
+    const juce::Point<float> thumb (centre.x + arcRadius * std::cos (toAngle - juce::MathConstants<float>::halfPi),
+                                    centre.y + arcRadius * std::sin (toAngle - juce::MathConstants<float>::halfPi));
+    g.setColour (slider.findColour (juce::Slider::thumbColourId));
+    g.fillEllipse (juce::Rectangle<float> (lineW * 2.0f, lineW * 2.0f).withCentre (thumb));
+}
+
+//==============================================================================
+MidiBindingRow::MidiBindingRow()
+{
+    titleLabel.setColour (juce::Label::textColourId, dimText);
+    titleLabel.setFont (juce::FontOptions (13.0f));
+    bindingLabel.setColour (juce::Label::textColourId, juce::Colours::white);
+    bindingLabel.setFont (juce::FontOptions (14.0f));
+    for (auto* b : { &learnButton, &clearButton })
+        b->setColour (juce::TextButton::buttonColourId, panel.brighter (0.1f));
+    learnButton.setColour (juce::TextButton::buttonOnColourId, accent);
+    learnButton.setColour (juce::TextButton::textColourOnId, background);
+    learnButton.onClick = [this] { if (onLearn) onLearn(); };
+    clearButton.onClick = [this] { if (onClear) onClear(); };
+
+    for (auto* c : std::initializer_list<juce::Component*> { &titleLabel, &bindingLabel, &learnButton, &clearButton })
+        addAndMakeVisible (c);
+}
+
+void MidiBindingRow::setContent (const juce::String& title, const juce::String& binding, bool learning)
+{
+    titleLabel.setText (title, juce::dontSendNotification);
+    bindingLabel.setText (learning ? "Press a pad, key or pedal..." : binding, juce::dontSendNotification);
+    bindingLabel.setColour (juce::Label::textColourId, learning ? accent : juce::Colours::white);
+    learnButton.setToggleState (learning, juce::dontSendNotification);
+    learnButton.setButtonText (learning ? "Cancel" : "Learn");
+}
+
+void MidiBindingRow::resized()
+{
+    auto area = getLocalBounds();
+    titleLabel.setBounds (area.removeFromTop (18));
+    auto row = area.removeFromTop (26);
+    clearButton.setBounds (row.removeFromRight (52));
+    row.removeFromRight (4);
+    learnButton.setBounds (row.removeFromRight (60));
+    bindingLabel.setBounds (row);
+}
+
+//==============================================================================
 InstrumentHarmonizerEditor::InstrumentHarmonizerEditor (InstrumentHarmonizerProcessor& p)
     : AudioProcessorEditor (&p),
       processorRef (p)
 {
+    setLookAndFeel (&lookAndFeel);
+
     for (int i = 0; i < ih::numPresets; ++i)
     {
         auto& button = presetButtons[static_cast<size_t> (i)];
-        button.onClick = [this, i] { processorRef.setActivePreset (i); updateTracking(); };
+        button.onClick = [this, i] { commitName(); processorRef.setActivePreset (i); updateTracking(); };
         addAndMakeVisible (button);
     }
 
     addKnob (drySlider, dryLabel, "Your sound");
     addKnob (harmonySlider, harmonyLabel, "Harmony");
     addKnob (humanizeSlider, humanizeLabel, "Humanize");
+    addKnob (sensitivitySlider, sensitivityLabel, "Sensitivity");
+    sensitivitySlider.setTooltip ("Higher: harmonizes softer, breathier notes. Lower: ignores notes it is unsure of.");
 
     auto& apvts = p.getState();
-    dryAttachment      = std::make_unique<SliderAttachment> (apvts, ParamIDs::dry, drySlider);
-    harmonyAttachment  = std::make_unique<SliderAttachment> (apvts, ParamIDs::harmony, harmonySlider);
-    humanizeAttachment = std::make_unique<SliderAttachment> (apvts, ParamIDs::humanize, humanizeSlider);
+    dryAttachment         = std::make_unique<SliderAttachment> (apvts, ParamIDs::dry, drySlider);
+    harmonyAttachment     = std::make_unique<SliderAttachment> (apvts, ParamIDs::harmony, harmonySlider);
+    humanizeAttachment    = std::make_unique<SliderAttachment> (apvts, ParamIDs::humanize, humanizeSlider);
+    sensitivityAttachment = std::make_unique<SliderAttachment> (apvts, ParamIDs::sensitivity, sensitivitySlider);
 
     liveToggle.setColour (juce::ToggleButton::tickColourId, accent);
     addAndMakeVisible (liveToggle);
     liveAttachment = std::make_unique<ButtonAttachment> (apvts, ParamIDs::live, liveToggle);
 
-    setSize (760, 520);
+    // Edit panel.
+    editTitle.setFont (juce::FontOptions (15.0f, juce::Font::bold));
+    editTitle.setColour (juce::Label::textColourId, juce::Colours::white);
+    addAndMakeVisible (editTitle);
+
+    nameEditor.setInputRestrictions (24);
+    nameEditor.setFont (juce::FontOptions (15.0f));
+    nameEditor.setColour (juce::TextEditor::backgroundColourId, background);
+    nameEditor.setColour (juce::TextEditor::outlineColourId, panel.brighter (0.2f));
+    nameEditor.setColour (juce::TextEditor::focusedOutlineColourId, accent);
+    nameEditor.setTextToShowWhenEmpty ("Button name", dimText);
+    nameEditor.onReturnKey = [this] { commitName(); unfocusAllComponents(); };
+    nameEditor.onFocusLost = [this] { commitName(); };
+    nameEditor.onEscapeKey = [this] { shownPreset = -1; unfocusAllComponents(); updateTracking(); };
+    addAndMakeVisible (nameEditor);
+
+    resetButton.setColour (juce::TextButton::buttonColourId, panel.brighter (0.1f));
+    resetButton.onClick = [this]
+    {
+        processorRef.resetPreset (processorRef.getActivePreset());
+        shownPreset = -1;
+        updateTracking();
+    };
+    addAndMakeVisible (resetButton);
+
+    for (int v = 0; v < ih::voicesPerPreset; ++v)
+    {
+        const auto vi = static_cast<size_t> (v);
+
+        auto& label = voiceLabels[vi];
+        label.setText ("Voice " + juce::String (v + 1), juce::dontSendNotification);
+        label.setJustificationType (juce::Justification::centred);
+        label.setColour (juce::Label::textColourId, dimText);
+        addAndMakeVisible (label);
+
+        auto& box = intervalBoxes[vi];
+        box.addItem (ih::intervalName (ih::intervalOff), 1);
+        for (int semitones = ih::maxInterval; semitones >= ih::minInterval; --semitones)
+            box.addItem (ih::intervalName (semitones), semitones + 100);
+        box.setColour (juce::ComboBox::backgroundColourId, background);
+        box.setColour (juce::ComboBox::outlineColourId, panel.brighter (0.2f));
+        box.onChange = [this, v, &box]
+        {
+            const auto id = box.getSelectedId();
+            if (id == 0)
+                return;
+            processorRef.setPresetInterval (processorRef.getActivePreset(), v, id == 1 ? ih::intervalOff : id - 100);
+            updateTracking();
+        };
+        addAndMakeVisible (box);
+
+        for (auto* slider : { &voiceLevelSliders[vi], &voicePanSliders[vi] })
+        {
+            slider->setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+            slider->setTextBoxStyle (juce::Slider::TextBoxBelow, false, 54, 18);
+            slider->setColour (juce::Slider::rotarySliderFillColourId, accent);
+            slider->setColour (juce::Slider::thumbColourId, accent);
+            addAndMakeVisible (slider);
+        }
+        voiceLevelSliders[vi].setTooltip ("Voice " + juce::String (v + 1) + " level (all buttons)");
+        voicePanSliders[vi].setTooltip ("Voice " + juce::String (v + 1) + " pan (all buttons)");
+        voiceLevelAttachments[vi] = std::make_unique<SliderAttachment> (apvts, ParamIDs::voiceLevel (v), voiceLevelSliders[vi]);
+        voicePanAttachments[vi]   = std::make_unique<SliderAttachment> (apvts, ParamIDs::voicePan (v), voicePanSliders[vi]);
+    }
+
+    // MIDI.
+    buttonMidi.onLearn   = [this] { toggleLearn (processorRef.getActivePreset()); };
+    buttonMidi.onClear   = [this] { processorRef.setMidiBinding (processorRef.getActivePreset(), ih::bindingNone); updateTracking(); };
+    nextMidi.onLearn     = [this] { toggleLearn (ih::midiTargetNext); };
+    nextMidi.onClear     = [this] { processorRef.setMidiBinding (ih::midiTargetNext, ih::bindingNone); updateTracking(); };
+    previousMidi.onLearn = [this] { toggleLearn (ih::midiTargetPrevious); };
+    previousMidi.onClear = [this] { processorRef.setMidiBinding (ih::midiTargetPrevious, ih::bindingNone); updateTracking(); };
+    for (auto* row : { &buttonMidi, &nextMidi, &previousMidi })
+        addAndMakeVisible (row);
+
+    setSize (880, 790);
     updateTracking();
     startTimerHz (30);
+}
+
+InstrumentHarmonizerEditor::~InstrumentHarmonizerEditor()
+{
+    // Don't leave the processor waiting for a trigger nobody can see.
+    processorRef.startMidiLearn (-1);
+    setLookAndFeel (nullptr);
 }
 
 void InstrumentHarmonizerEditor::addKnob (juce::Slider& slider, juce::Label& label, const juce::String& text)
@@ -98,6 +264,21 @@ void InstrumentHarmonizerEditor::addKnob (juce::Slider& slider, juce::Label& lab
     label.setJustificationType (juce::Justification::centred);
     label.setColour (juce::Label::textColourId, dimText);
     addAndMakeVisible (label);
+}
+
+void InstrumentHarmonizerEditor::commitName()
+{
+    if (shownPreset < 0 || shownPreset >= ih::numPresets)
+        return;
+    const auto text = nameEditor.getText().trim();
+    if (text.isNotEmpty() && text != processorRef.getPresetName (shownPreset))
+        processorRef.setPresetName (shownPreset, text);
+}
+
+void InstrumentHarmonizerEditor::toggleLearn (int target)
+{
+    processorRef.startMidiLearn (processorRef.getMidiLearnTarget() == target ? -1 : target);
+    updateTracking();
 }
 
 void InstrumentHarmonizerEditor::timerCallback()
@@ -120,6 +301,37 @@ void InstrumentHarmonizerEditor::updateTracking()
         button.setContent (processorRef.getPresetName (i), ih::describeIntervals (intervals), i + 1);
         button.setToggleState (i == active, juce::dontSendNotification);
     }
+
+    // Edit panel: reload when the active button changes, or after a reset or reload,
+    // but never overwrite the name while it is being typed.
+    if (active != shownPreset)
+    {
+        commitName();
+        shownPreset = active;
+        editTitle.setText ("Edit button " + juce::String (active + 1), juce::dontSendNotification);
+        nameEditor.setText (processorRef.getPresetName (active), juce::dontSendNotification);
+    }
+    else if (! nameEditor.hasKeyboardFocus (true))
+    {
+        const auto name = processorRef.getPresetName (active);
+        if (nameEditor.getText() != name)
+            nameEditor.setText (name, juce::dontSendNotification);
+    }
+
+    for (int v = 0; v < ih::voicesPerPreset; ++v)
+    {
+        const auto semitones = processorRef.getPresetInterval (active, v);
+        const auto id = semitones == ih::intervalOff ? 1 : semitones + 100;
+        auto& box = intervalBoxes[static_cast<size_t> (v)];
+        if (box.getSelectedId() != id && ! box.isPopupActive())
+            box.setSelectedId (id, juce::dontSendNotification);
+    }
+
+    const auto learning = processorRef.getMidiLearnTarget();
+    auto describe = [this] (int target) { return juce::String (ih::describeBinding (processorRef.getMidiBinding (target))); };
+    buttonMidi.setContent ("Select button " + juce::String (active + 1) + " with", describe (active), learning == active);
+    nextMidi.setContent ("Next button", describe (ih::midiTargetNext), learning == ih::midiTargetNext);
+    previousMidi.setContent ("Previous button", describe (ih::midiTargetPrevious), learning == ih::midiTargetPrevious);
 
     repaint (tunerArea.getUnion (meterArea));
 }
@@ -180,6 +392,32 @@ void InstrumentHarmonizerEditor::paint (juce::Graphics& g)
     g.setFont (juce::FontOptions (13.0f));
     g.drawText ("Harmony buttons", presetButtons[0].getBounds().translated (0, -22).withHeight (18).withWidth (200),
                 juce::Justification::centredLeft);
+
+    // Edit and MIDI panels.
+    for (auto r : { editArea, midiArea })
+    {
+        g.setColour (panel);
+        g.fillRoundedRectangle (r.toFloat(), 8.0f);
+    }
+
+    g.setColour (dimText);
+    g.setFont (juce::FontOptions (12.0f));
+    for (int v = 0; v < ih::voicesPerPreset; ++v)
+    {
+        const auto vi = static_cast<size_t> (v);
+        g.drawText ("Level", voiceLevelSliders[vi].getBounds().withHeight (14).translated (0, -14), juce::Justification::centred);
+        g.drawText ("Pan", voicePanSliders[vi].getBounds().withHeight (14).translated (0, -14), juce::Justification::centred);
+    }
+    g.drawText ("Intervals are saved per button. Voice level and pan apply to every button.",
+                editArea.reduced (14, 8).removeFromBottom (16), juce::Justification::centredLeft);
+
+    g.setColour (juce::Colours::white);
+    g.setFont (juce::FontOptions (15.0f, juce::Font::bold));
+    auto midiTitle = midiArea.reduced (14, 8).removeFromTop (20);
+    g.drawText ("MIDI switching", midiTitle, juce::Justification::centredLeft);
+    g.setColour (dimText);
+    g.setFont (juce::FontOptions (12.0f));
+    g.drawText ("Program changes 1-8 always select buttons 1-8.", midiTitle, juce::Justification::centredRight);
 }
 
 void InstrumentHarmonizerEditor::resized()
@@ -191,10 +429,11 @@ void InstrumentHarmonizerEditor::resized()
     auto top = area.removeFromTop (150);
     tunerArea = top.removeFromLeft (330);
     top.removeFromLeft (20);
-    const auto knobWidth = top.getWidth() / 3;
+    const auto knobWidth = top.getWidth() / 4;
     for (auto [slider, label] : { std::pair { &drySlider, &dryLabel },
                                   std::pair { &harmonySlider, &harmonyLabel },
-                                  std::pair { &humanizeSlider, &humanizeLabel } })
+                                  std::pair { &humanizeSlider, &humanizeLabel },
+                                  std::pair { &sensitivitySlider, &sensitivityLabel } })
     {
         auto column = top.removeFromLeft (knobWidth);
         label->setBounds (column.removeFromTop (20));
@@ -206,10 +445,51 @@ void InstrumentHarmonizerEditor::resized()
     liveToggle.setBounds (bottom.removeFromRight (260));
     bottom.removeFromRight (20);
     meterArea = bottom.withSizeKeepingCentre (bottom.getWidth(), 10);
+    area.removeFromBottom (14);
+
+    // MIDI panel.
+    midiArea = area.removeFromBottom (86);
+    {
+        auto inner = midiArea.reduced (14, 8);
+        inner.removeFromTop (26);
+        const auto width = (inner.getWidth() - 40) / 3;
+        buttonMidi.setBounds (inner.removeFromLeft (width));
+        inner.removeFromLeft (20);
+        nextMidi.setBounds (inner.removeFromLeft (width));
+        inner.removeFromLeft (20);
+        previousMidi.setBounds (inner);
+    }
+    area.removeFromBottom (14);
+
+    // Edit panel for the active button.
+    editArea = area.removeFromBottom (218);
+    {
+        auto inner = editArea.reduced (14, 8);
+        inner.removeFromBottom (18);
+
+        auto header = inner.removeFromTop (28);
+        editTitle.setBounds (header.removeFromLeft (130));
+        nameEditor.setBounds (header.removeFromLeft (260));
+        resetButton.setBounds (header.removeFromRight (110));
+        inner.removeFromTop (8);
+
+        const auto columnWidth = inner.getWidth() / ih::voicesPerPreset;
+        for (int v = 0; v < ih::voicesPerPreset; ++v)
+        {
+            const auto vi = static_cast<size_t> (v);
+            auto column = inner.removeFromLeft (columnWidth).reduced (8, 0);
+            voiceLabels[vi].setBounds (column.removeFromTop (18));
+            intervalBoxes[vi].setBounds (column.removeFromTop (26));
+            column.removeFromTop (18);
+            const auto half = column.getWidth() / 2;
+            voiceLevelSliders[vi].setBounds (column.removeFromLeft (half));
+            voicePanSliders[vi].setBounds (column);
+        }
+    }
+    area.removeFromBottom (14);
 
     // Middle: the eight harmony buttons in two rows.
     area.removeFromTop (34);
-    area.removeFromBottom (16);
     const auto rowHeight = area.getHeight() / 2;
     for (int row = 0; row < 2; ++row)
     {

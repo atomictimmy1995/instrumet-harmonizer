@@ -342,3 +342,173 @@ TEST_CASE ("Editor opens and shows the buttons and the tracked note", "[plugin][
 
     proc->editorBeingDeleted (editor.get());
 }
+
+//==============================================================================
+namespace
+{
+/** Processes one silent block carrying the given MIDI messages. */
+void sendMidi (InstrumentHarmonizerProcessor& proc, std::initializer_list<juce::MidiMessage> messages)
+{
+    juce::AudioBuffer<float> block (2, blockSize);
+    block.clear();
+    juce::MidiBuffer midi;
+    int position = 0;
+    for (const auto& m : messages)
+        midi.addEvent (m, position++);
+    proc.processBlock (block, midi);
+    CHECK (midi.isEmpty()); // nothing is passed on
+}
+} // namespace
+
+TEST_CASE ("Pads (notes 36-43) and program changes select buttons", "[plugin][midi]")
+{
+    auto proc = makeProcessor();
+
+    sendMidi (*proc, { juce::MidiMessage::noteOn (1, 38, 1.0f) });
+    CHECK (proc->getActivePreset() == fifthUp);
+
+    sendMidi (*proc, { juce::MidiMessage::noteOn (10, 43, 0.5f), juce::MidiMessage::noteOff (10, 43) });
+    CHECK (proc->getActivePreset() == power);
+
+    sendMidi (*proc, { juce::MidiMessage::programChange (1, 4) });
+    CHECK (proc->getActivePreset() == minorTriad);
+
+    // Notes and program changes that are not assigned change nothing.
+    sendMidi (*proc, { juce::MidiMessage::noteOn (1, 60, 1.0f), juce::MidiMessage::programChange (1, 20) });
+    CHECK (proc->getActivePreset() == minorTriad);
+}
+
+TEST_CASE ("MIDI learn: a footswitch steps through the buttons", "[plugin][midi]")
+{
+    auto proc = makeProcessor ([] (auto& p) { p.setActivePreset (doubler); });
+
+    proc->startMidiLearn (ih::midiTargetNext);
+    CHECK (proc->getMidiLearnTarget() == ih::midiTargetNext);
+
+    // The learning press is consumed: it does not also switch buttons.
+    sendMidi (*proc, { juce::MidiMessage::controllerEvent (1, 64, 127) });
+    proc->applyPendingChanges();
+    CHECK (proc->getMidiLearnTarget() == -1);
+    CHECK (proc->getMidiBinding (ih::midiTargetNext) == ih::ccBinding (64));
+    CHECK (proc->getActivePreset() == doubler);
+
+    sendMidi (*proc, { juce::MidiMessage::controllerEvent (1, 64, 0) });
+    for (int press = 1; press <= 9; ++press)
+    {
+        sendMidi (*proc, { juce::MidiMessage::controllerEvent (1, 64, 127) });
+        sendMidi (*proc, { juce::MidiMessage::controllerEvent (1, 64, 0) });
+        CHECK (proc->getActivePreset() == press % ih::numPresets);
+    }
+}
+
+TEST_CASE ("MIDI learn moves a trigger from one button to another", "[plugin][midi]")
+{
+    auto proc = makeProcessor();
+    proc->startMidiLearn (octaveDown);
+    sendMidi (*proc, { juce::MidiMessage::noteOn (1, 36, 1.0f) });
+    proc->applyPendingChanges();
+
+    CHECK (proc->getMidiBinding (octaveDown) == ih::noteBinding (36));
+    CHECK (proc->getMidiBinding (doubler) == ih::bindingNone);
+
+    sendMidi (*proc, { juce::MidiMessage::noteOn (1, 36, 1.0f) });
+    CHECK (proc->getActivePreset() == octaveDown);
+
+    // Cancelling learn leaves everything as it was.
+    proc->startMidiLearn (fourths);
+    proc->startMidiLearn (-1);
+    sendMidi (*proc, { juce::MidiMessage::noteOn (1, 42, 1.0f) });
+    proc->applyPendingChanges();
+    CHECK (proc->getMidiBinding (fourths) == ih::noteBinding (42));
+    CHECK (proc->getActivePreset() == fourths);
+}
+
+TEST_CASE ("Buttons can be renamed and reset", "[plugin]")
+{
+    InstrumentHarmonizerProcessor proc;
+    proc.setPresetName (thirdUp, "  Shout chorus  ");
+    CHECK (proc.getPresetName (thirdUp) == "Shout chorus");
+
+    proc.setPresetName (thirdUp, "A name that is far too long to fit on the button");
+    CHECK (proc.getPresetName (thirdUp).length() == 24);
+
+    proc.setPresetInterval (thirdUp, 0, 3);
+    proc.setPresetInterval (thirdUp, 2, -5);
+    proc.resetPreset (thirdUp);
+    CHECK (proc.getPresetName (thirdUp) == "Third up");
+    CHECK (proc.getPresetInterval (thirdUp, 0) == 4);
+    CHECK (proc.getPresetInterval (thirdUp, 2) == ih::intervalOff);
+}
+
+TEST_CASE ("Names and MIDI assignments survive a save and reload", "[plugin][midi]")
+{
+    InstrumentHarmonizerProcessor a;
+    a.setPresetName (power, "Big ending");
+    a.setMidiBinding (ih::midiTargetPrevious, ih::ccBinding (67));
+    a.setMidiBinding (fifthUp, ih::noteBinding (60));
+    a.getState().getParameter (ParamIDs::sensitivity)->setValueNotifyingHost (0.8f);
+
+    juce::MemoryBlock saved;
+    a.getStateInformation (saved);
+
+    InstrumentHarmonizerProcessor b;
+    b.setStateInformation (saved.getData(), static_cast<int> (saved.getSize()));
+    CHECK (b.getPresetName (power) == "Big ending");
+    CHECK (b.getMidiBinding (ih::midiTargetPrevious) == ih::ccBinding (67));
+    CHECK (b.getMidiBinding (fifthUp) == ih::noteBinding (60));
+    CHECK (b.getMidiBinding (doubler) == ih::noteBinding (36));
+    CHECK (b.getState().getParameter (ParamIDs::sensitivity)->getValue() == 0.8f);
+
+    // A save from before MIDI switching existed gets the default pads.
+    juce::ValueTree old ("STATE");
+    juce::MemoryBlock oldSave;
+    b.copyXmlToBinary (*old.createXml(), oldSave);
+    b.setStateInformation (oldSave.getData(), static_cast<int> (oldSave.getSize()));
+    CHECK (b.getMidiBinding (fifthUp) == ih::noteBinding (38));
+    CHECK (b.getMidiBinding (ih::midiTargetPrevious) == ih::bindingNone);
+}
+
+TEST_CASE ("Sensitivity decides whether a noisy note is harmonized", "[plugin]")
+{
+    CHECK (std::abs (InstrumentHarmonizerProcessor::clarityThresholdForSensitivity (0.5f) - 0.80f) < 1.0e-6f); // the detector's default
+
+    auto input = harmonicTone (ih::midiToFrequency (67.0f), sampleRate, 24000, brassSpectrum());
+    addNoise (input, 3.0);
+
+    auto voicedAt = [&] (float sensitivity)
+    {
+        auto proc = makeProcessor ([&] (auto& p) { setParam (p, ParamIDs::sensitivity, sensitivity); });
+        runThrough (*proc, input);
+        const auto snap = proc->getTrackingSnapshot();
+        INFO ("sensitivity " << sensitivity << ": clarity " << snap.clarity);
+        return snap.voiced;
+    };
+
+    CHECK (voicedAt (1.0f));
+    CHECK_FALSE (voicedAt (0.0f));
+}
+
+TEST_CASE ("Editor edits the active button's intervals and name", "[plugin][editor]")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+
+    auto proc = makeProcessor ([] (auto& p) { p.setActivePreset (minorTriad); });
+    std::unique_ptr<juce::AudioProcessorEditor> editor (proc->createEditorIfNeeded());
+    auto* ours = dynamic_cast<InstrumentHarmonizerEditor*> (editor.get());
+    REQUIRE (ours != nullptr);
+
+    CHECK (ours->getNameEditor().getText() == "Minor triad");
+    CHECK (ours->getIntervalBox (0).getSelectedId() == 103);
+    CHECK (ours->getIntervalBox (2).getSelectedId() == 1); // Off
+
+    ours->getIntervalBox (2).setSelectedId (100 + 10, juce::sendNotificationSync);
+    CHECK (proc->getPresetInterval (minorTriad, 2) == 10);
+
+    // Switching buttons shows the other button's settings.
+    proc->setActivePreset (octaveDown);
+    ours->updateTracking();
+    CHECK (ours->getNameEditor().getText() == "Octave down");
+    CHECK (ours->getIntervalBox (0).getSelectedId() == 100 - 12);
+
+    proc->editorBeingDeleted (editor.get());
+}

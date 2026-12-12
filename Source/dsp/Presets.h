@@ -28,6 +28,9 @@ std::array<HarmonyPreset, numPresets> defaultPresets();
 int sanitiseInterval (int semitones) noexcept;
 
 /** Short text such as "+4 +7" or "-12". Unused voices are left out; "off" if none are used. */
+/** Name of one interval for menus, for example "+4  major 3rd up" or "Off". */
+std::string intervalName (int semitones);
+
 std::string describeIntervals (const std::array<int, voicesPerPreset>& intervals);
 
 } // namespace ih

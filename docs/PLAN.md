@@ -75,8 +75,13 @@ Buttons (UI / MIDI CC / keyswitch) ─► active preset → interval per voice (
   (dry undelayed, latency 0) or aligned mode (dry delayed, latency reported). The editor now has
   the 8 buttons, Your sound/Harmony/Humanize knobs and the Live switch.
 - [x] Step 6 (early): `ih_render` runs a WAV file or the demo phrase through the real plugin.
-- [ ] Step 5: interval editors per button, button renaming, per-voice level/pan in the UI,
-  tracking sensitivity, MIDI switching of buttons (CC / notes, MIDI learn).
+- [x] Step 5: edit panel for the active button (name, 4 interval menus, reset), per-voice
+  level/pan knobs, Sensitivity (clarity gate 0.95 to 0.65, default 0.80), MIDI switching:
+  notes 36-43 and program changes 1-8 select buttons, MIDI learn for each button plus
+  Next/Previous, CC presses on the rising edge (footswitch friendly). Bindings and names
+  are saved in the plugin state. Logic in `Source/dsp/MidiMap.*`.
+- [ ] Next: listening tests on real trumpet recordings (`ih_render`), then in a DAW with a
+  live instrument and a footswitch.
 
 ## Step 1 details (done)
 The goal is a pass-through plugin that compiles as VST3 and Standalone on Linux here. The CMake is written so the same project builds VST3 and AU on macOS and VST3 on Windows.

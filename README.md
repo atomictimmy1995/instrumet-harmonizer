@@ -28,8 +28,23 @@ Formats: **VST3**, **AU** (macOS), and a **Standalone** app. Built with
 - **Live** (on by default): you hear your own sound with no delay; the harmonies come
   about 21 ms later. Turn it off when mixing: your sound is then delayed by the same
   amount and the delay is reported to the DAW, so everything lines up exactly.
-- Per-voice level and pan are host parameters (voices 1-4 are spread left and right
-  by default).
+- **Edit button N** (the active button): rename it, pick each voice's interval (Off, or
+  -24 to +24 semitones), or **Reset button** to its default. Click a button to edit it;
+  you hear your changes straight away.
+- **Voice level and pan**: one pair of knobs per voice, shared by all buttons (voices
+  1-4 are spread left and right by default). Also available as host parameters.
+- **Sensitivity**: how sure the pitch tracker must be before it harmonizes. Turn it up
+  if soft or breathy notes drop out; turn it down if noise or attacks make the
+  harmonies warble.
+- **MIDI switching** (route a MIDI track, pad controller or footswitch to the plugin):
+  - Notes 36-43 (C2-G2, the first bank on most pad controllers) select buttons 1-8.
+  - Program changes 1-8 always select buttons 1-8.
+  - **Learn** assigns the next note or CC you send to the active button, or to
+    **Next button** / **Previous button** (they wrap around). A CC counts as a press when
+    it goes to 64 or above, so a sustain pedal (CC 64) works as a footswitch, one step per
+    press. A trigger can only do one thing: learning it somewhere else removes it from
+    its old place. **Clear** removes a trigger.
+  - A button change from MIDI takes effect at the start of the audio block it arrives in.
 - The tuner shows the note you are playing (concert pitch).
 
 ## Building
@@ -100,12 +115,15 @@ cd build && ctest -C Release --output-on-failure
   The pitch shifter: output pitch within 10 cents for shifts from an octave down to an
   octave up, tone (spectral brightness) kept within 20%, level within 3 dB, no clicks,
   silence handling, following note changes, and identical output for any host block size.
-- `ih_tests` also covers the harmony buttons and the per-voice mixing (fades, pan,
-  humanize detune and delay).
+- `ih_tests` also covers the harmony buttons, the per-voice mixing (fades, pan,
+  humanize detune and delay) and the MIDI switching rules (footswitch presses, one
+  trigger per target, Next/Previous wrapping).
 - `ih_plugin_tests`: loads the real plugin. Checks that the buttons add the right
   harmonies (measured in the spectrum), panning, click-free switching while playing,
   Live and aligned modes (including the latency reported to the host), silence,
-  settings and edited buttons surviving save/reload, and the tuner.
+  settings, edited and renamed buttons and MIDI assignments surviving save/reload, the
+  tuner, MIDI switching and MIDI learn, the Sensitivity control, and the editor's
+  button-editing controls.
   On Linux without a screen, run it with `xvfb-run -a`. Set `IH_SNAPSHOT_DIR` to a
   folder to save a screenshot of the plugin window there.
 
