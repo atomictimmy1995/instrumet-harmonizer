@@ -60,6 +60,49 @@ Buttons (UI / MIDI CC / keyswitch) ─► active preset → interval per voice (
 - Smooth all gains and ratios.
 - Mono input with stereo output, so voices can be panned.
 
+## Current task: Step 1, the skeleton (approved by the user)
+The goal is a pass-through plugin that compiles as VST3 and Standalone on Linux here. The CMake is written so the same project builds VST3 and AU on macOS and VST3 on Windows.
+
+Environment facts:
+- cmake 3.28, g++ 13 and clang 18 are installed.
+- The latest JUCE release is **8.0.9**, and github.com is reachable.
+- Several Linux development libraries that JUCE needs are missing.
+
+Steps:
+1. Install the Linux build dependencies (this container only):
+   `apt-get install -y libasound2-dev libxrandr-dev libxinerama-dev libxcursor-dev libfontconfig1-dev libfreetype-dev libx11-dev libxext-dev libxcomposite-dev pkg-config`.
+   No GTK, webkit or curl, because the build turns those features off.
+2. Add `CMakeLists.txt`:
+   - `FetchContent` JUCE `GIT_TAG 8.0.9`, shallow clone.
+   - `juce_add_plugin(InstrumentHarmonizer ...)` with:
+     - `COMPANY_NAME`, `PRODUCT_NAME "Instrument Harmonizer"`.
+     - `PLUGIN_MANUFACTURER_CODE Ihrm`, `PLUGIN_CODE Ihz1`.
+     - `FORMATS VST3 AU Standalone`. On non-Apple systems AU is filtered out.
+     - `IS_SYNTH FALSE`, `NEEDS_MIDI_INPUT TRUE`, `NEEDS_MIDI_OUTPUT FALSE`.
+     - `COPY_PLUGIN_AFTER_BUILD FALSE`.
+   - `target_compile_definitions` with `JUCE_WEB_BROWSER=0`, `JUCE_USE_CURL=0` and `JUCE_VST3_CAN_REPLACE_VST2=0`.
+   - Link `juce_audio_utils` and `juce_dsp`, plus the recommended config, LTO and warning flags.
+   - C++17.
+3. Add `Source/PluginProcessor.{h,cpp}`:
+   - Bus layout is mono or stereo in → stereo out (`isBusesLayoutSupported`). With a mono input, the mono signal is copied to both output channels.
+   - An `AudioProcessorValueTreeState` (APVTS) with one placeholder `mix` parameter (0–1, default 1). This sets up the state plumbing for later steps.
+   - `processBlock` passes audio straight through.
+   - `getStateInformation`/`setStateInformation` save the APVTS as XML.
+4. Add `Source/PluginEditor.{h,cpp}`: a minimal window (about 600×400) with the title and a slider attached to `mix`. This proves that parameter attachment works.
+5. Add a `.gitignore` covering `build/`, `cmake-build-*/` and `.DS_Store`.
+6. Add `.github/workflows/build.yml`, a CI matrix on Ubuntu, macOS and Windows. Each job runs a CMake configure and build in Release and uploads the plugin files as build artifacts. This gives the user Mac and Windows builds without needing a Mac here.
+7. Update `README.md` with:
+   - What the plugin is.
+   - Prerequisites per OS.
+   - Build commands: `cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --config Release -j`.
+   - Where the built VST3, AU and Standalone files end up.
+8. Commit and push to `claude/awesome-maxwell-nrxt9j`.
+
+Verification for step 1:
+- The configure and build commands succeed here (Linux). The results are `build/InstrumentHarmonizer_artefacts/Release/VST3/Instrument Harmonizer.vst3` and `.../Standalone/Instrument Harmonizer`.
+- Running the Standalone binary briefly with `xvfb-run` (if available), or `ldd`, confirms that it links.
+- Pass-through is checked properly in step 2, when the test target and offline harness are added.
+
 ## Implementation order
 1. CMake + JUCE skeleton (pass-through) that builds VST3/AU/Standalone.
 2. `PitchDetector` + unit tests (synthetic tones F#3–C6 with noise; within ±10 cents).
