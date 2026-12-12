@@ -1,0 +1,87 @@
+# Plan: Instrument Harmonizer (JUCE): pitch-shifted copies of the source
+
+## Context
+The repo is empty apart from a README ("take in a single note and harmonize it using intervals assigned to buttons"). The user wants a product like the MIDI Trumpet Guy harmonizer. After the first plan, they clarified: **the harmony voices must sound like the source instrument itself.** A trumpet should be harmonized by "other trumpets". The plugin should **change only the pitch, not the tone**.
+
+That rules out MIDI-out as the main design, because with MIDI out the harmonies sound like whatever synth plays them. The plugin is therefore an **audio-in → audio-out harmonizer**:
+- It splits the live signal into copies, shifts each copy's pitch by the active button's intervals, and mixes them with the dry signal.
+- It keeps the instrument's timbre by using a **formant-preserving** pitch shifter.
+
+Built with **JUCE (C++)** as **VST3 + AU + Standalone**. Because this is an ordinary audio effect, it works in every DAW, including Logic and Ableton, with no MIDI routing problems.
+
+## How it keeps the original sound
+- **Method: PSOLA** (Pitch-Synchronous Overlap-Add).
+  - A pitch detector finds each cycle of the waveform (one "period").
+  - Grains two periods long are cut around each cycle and re-spaced closer together (higher pitch) or further apart (lower pitch).
+  - The grain shapes themselves are unchanged, so the spectral envelope (formants, which carry the "trumpet-ness") is kept. Only the pitch moves.
+  - It works well for monophonic, pitched sources like brass, woodwinds and voice, with low latency (about 10–20 ms).
+- Realistic limits:
+  - Intervals within roughly ±7 semitones sound most natural.
+  - Octave shifts work but are audibly more "processed".
+  - Breathy or noisy attacks are passed through without being harmonized.
+- **"Section" realism controls**, so the copies sound like separate players rather than clones:
+  - Per-voice tiny detune (±5–10 cents).
+  - Per-voice micro-delay (5–30 ms).
+  - Per-voice level and pan.
+  - A global "humanize" macro that drives these.
+
+## Architecture
+```
+Audio in ─► PitchDetector (MPM) ─► period marks ─┐
+     │                                         ├─► Voice 1..4: PSOLA shifter (ratio = 2^(semitones/12)) ─► detune/delay/pan/level ─┐
+     ├──────────────────────── input ring ───┘                                                          ├─► Mix ─► Audio out
+     └──────────────────────────────────────────────────────── Dry (level) ───────────────────────────────────┘
+Buttons (UI / MIDI CC / keyswitch) ─► active preset → interval per voice (smooth crossfade on change)
+```
+
+### Files (new; JUCE CMake project)
+- `CMakeLists.txt`: JUCE via `FetchContent`. Uses `juce_add_plugin` with `FORMATS VST3 AU Standalone`, `IS_SYNTH FALSE` and `NEEDS_MIDI_INPUT TRUE` (only for button switching via CC or footswitch). Adds a separate `Tests` target.
+- `Source/dsp/PitchDetector.{h,cpp}`: McLeod Pitch Method (MPM) on a ~1024-sample window at 48 kHz, which reaches down to about E3, below the lowest trumpet note (F#3). It outputs frequency, clarity and period length. Pure C++ so it can be unit-tested.
+- `Source/dsp/PitchMarker.{h,cpp}`: places a mark at each period's peak (the epoch) in the input ring buffer, using the detected period.
+- `Source/dsp/PsolaShifter.{h,cpp}`: one voice. Given the marks and a pitch ratio, it overlap-adds Hann-windowed grains two periods long at the new spacing. When the detector loses confidence (unvoiced or breath noise), it falls back to passing the input through, fading the voice out to avoid garbage.
+- `Source/dsp/Voice.{h,cpp}`: `PsolaShifter` plus detune, delay line, gain and pan, each with smoothed parameters.
+- `Source/Presets.{h,cpp}`: 8 buttons, each holding up to 4 voice intervals in semitones (or "off"). Defaults are Unison/doubler, +M3, +P5, Maj triad (+4,+7), Min triad (+3,+7), Oct below (−12), 4ths stack (+5,+10), and Power (+7,+12). Each one can be edited in the UI and is saved through APVTS state.
+- `Source/PluginProcessor.{h,cpp}`:
+  - Owns the analysis and voices and the `AudioProcessorValueTreeState` (APVTS).
+  - On a preset change, it crossfades voices over about 20 ms so there are no clicks.
+  - Reads incoming MIDI for preset switching (MIDI learn: CC or note keyswitch).
+  - Reports latency through `setLatencySamples`.
+- `Source/PluginEditor.{h,cpp}`:
+  - Input meter and a tuner readout (useful for checking the tracking).
+  - The 8 preset buttons, with the active one lit.
+  - Per-button interval editors (−24 to +24).
+  - Dry/wet and per-voice level and pan.
+  - Humanize amount.
+  - Tracking sensitivity (the clarity gate).
+
+### Real-time rules
+- No allocation or locks in `processBlock`. Preallocate ring buffers.
+- Pass UI → DSP changes through APVTS or atomics.
+- Smooth all gains and ratios.
+- Mono input with stereo output, so voices can be panned.
+
+## Implementation order
+1. CMake + JUCE skeleton (pass-through) that builds VST3/AU/Standalone.
+2. `PitchDetector` + unit tests (synthetic tones F#3–C6 with noise; within ±10 cents).
+3. `PitchMarker` + `PsolaShifter` + tests:
+   - A shifted sine or saw has the expected output pitch, checked by running the detector on the output.
+   - No discontinuities or clicks.
+   - The spectral envelope is roughly preserved when shifting a synthetic formant-filtered sawtooth.
+4. `Voice` + `Presets` + processor wiring. Preset switching with crossfades.
+5. UI (buttons, interval editors, mix, humanize), MIDI learn for buttons, and state save/load.
+6. Offline harness: a CLI that renders a WAV through the processor with a given preset, for listening tests on real trumpet recordings.
+7. README: build steps and usage.
+
+## Verification
+- `cmake -B build && cmake --build build && ctest --test-dir build`. Linux CI covers VST3 + Standalone. AU needs macOS.
+- Unit tests:
+  - Detector accuracy.
+  - Shifted output is within ±10 cents of the target interval.
+  - Click-free preset switching (no sample-to-sample jump above a threshold).
+- Offline render of a dry trumpet clip through each default preset, compared by ear and with a spectrogram against the input. The harmonies should keep the trumpet's brightness and formant shape.
+- Manual: load in a DAW (Reaper, or Logic/Ableton on the user's machine), play live through an interface, switch buttons mid-phrase, and confirm the timing feels playable.
+
+## Later (not v1)
+- Optional MIDI output of the tracked and harmony notes, since the pitch detector is already there.
+- Key/scale-aware (diatonic) intervals.
+- Polyphonic sources: needs a different, heavier algorithm (phase vocoder with spectral envelope), and is out of scope.
