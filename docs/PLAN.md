@@ -60,7 +60,14 @@ Buttons (UI / MIDI CC / keyswitch) ─► active preset → interval per voice (
 - Smooth all gains and ratios.
 - Mono input with stereo output, so voices can be panned.
 
-## Current task: Step 1, the skeleton (approved by the user)
+## Progress
+- [x] Step 1: JUCE skeleton (VST3/AU/Standalone), CI on Linux/macOS/Windows.
+- [x] Step 2: `PitchDetector` (MPM, FFT autocorrelation), `PitchTracker` (streaming), wired into the
+  processor with a tuner readout. Worst error on the test tones is about 1 cent, against a 10-cent limit.
+  The window is 1024 samples at 44.1/48 kHz (about 21 ms).
+- [ ] Step 3: `PitchMarker` + `PsolaShifter`.
+
+## Step 1 details (done)
 The goal is a pass-through plugin that compiles as VST3 and Standalone on Linux here. The CMake is written so the same project builds VST3 and AU on macOS and VST3 on Windows.
 
 Environment facts:

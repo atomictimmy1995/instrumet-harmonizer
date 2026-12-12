@@ -9,8 +9,11 @@ MIDI footswitch or pad.
 Formats: **VST3**, **AU** (macOS), and a **Standalone** app. Built with
 [JUCE](https://juce.com) 8.
 
-> Status: early development. The current build is a pass-through skeleton. See
+> Status: early development. The plugin tracks the pitch of what you play and shows
+> it on a tuner, but does not harmonize yet: audio passes through unchanged. See
 > [`docs/PLAN.md`](docs/PLAN.md) for the roadmap.
+
+![Current plugin window](docs/images/tuner.png)
 
 ## Building
 
@@ -37,5 +40,18 @@ Built files are in `build/InstrumentHarmonizer_artefacts/Release/`:
   `~/Library/Audio/Plug-Ins/Components`.
 - `Standalone/`: the standalone app.
 
-Every push also builds all three platforms on GitHub Actions. The finished plugins can be
+## Tests
+
+```sh
+cd build && ctest -C Release --output-on-failure
+```
+
+- `ih_tests`: the pitch detector on synthetic sine, brass-like and noisy tones across
+  the trumpet range (E3 to C6) at 44.1, 48 and 96 kHz. Each must be within 10 cents.
+- `ih_plugin_tests`: loads the real plugin, checks audio passes through untouched,
+  that the tracked pitch reaches the tuner, and that settings survive save/reload.
+  On Linux without a screen, run it with `xvfb-run -a`. Set `IH_SNAPSHOT_DIR` to a
+  folder to save a screenshot of the plugin window there.
+
+Every push also builds all three platforms on GitHub Actions and runs the tests. The finished plugins can be
 downloaded from the run's **Artifacts** section.

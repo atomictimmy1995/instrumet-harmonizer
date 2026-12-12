@@ -19,6 +19,19 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(JUCE)
 
+# DSP code with no JUCE dependency, shared by the plugin and the unit tests.
+add_library(ih_dsp STATIC
+    Source/dsp/Fft.cpp
+    Source/dsp/PitchDetector.cpp
+    Source/dsp/PitchTracker.cpp)
+target_include_directories(ih_dsp PUBLIC Source)
+set_target_properties(ih_dsp PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(MSVC)
+    target_compile_options(ih_dsp PRIVATE /W4)
+else()
+    target_compile_options(ih_dsp PRIVATE -Wall -Wextra -Wconversion -Wshadow)
+endif()
+
 set(IH_FORMATS VST3 Standalone)
 if(APPLE)
     list(APPEND IH_FORMATS AU)
@@ -50,9 +63,40 @@ target_compile_definitions(InstrumentHarmonizer PUBLIC
 
 target_link_libraries(InstrumentHarmonizer
     PRIVATE
+        ih_dsp
         juce::juce_audio_utils
         juce::juce_dsp
     PUBLIC
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags)
+
+option(IH_BUILD_TESTS "Build the unit tests" ON)
+if(IH_BUILD_TESTS)
+    FetchContent_Declare(
+        Catch2
+        GIT_REPOSITORY https://github.com/catchorg/Catch2.git
+        GIT_TAG        v3.16.1
+        GIT_SHALLOW    TRUE
+    )
+    FetchContent_MakeAvailable(Catch2)
+
+    enable_testing()
+    add_executable(ih_tests Tests/PitchDetectorTests.cpp)
+    target_include_directories(ih_tests PRIVATE Tests)
+    target_link_libraries(ih_tests PRIVATE ih_dsp Catch2::Catch2WithMain)
+
+    list(APPEND CMAKE_MODULE_PATH ${catch2_SOURCE_DIR}/extras)
+    include(Catch)
+    catch_discover_tests(ih_tests)
+
+    # Tests that load the real plugin code (processor + editor).
+    add_executable(ih_plugin_tests Tests/PluginTests.cpp)
+    target_include_directories(ih_plugin_tests PRIVATE Tests Source)
+    target_link_libraries(ih_plugin_tests PRIVATE
+        InstrumentHarmonizer
+        juce::juce_audio_utils
+        juce::juce_dsp
+        Catch2::Catch2WithMain)
+    catch_discover_tests(ih_plugin_tests)
+endif()

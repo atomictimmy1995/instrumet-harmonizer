@@ -14,11 +14,11 @@ jobs:
       matrix:
         include:
           - name: Linux
-            os: ubuntu-24.04
+            os: ubuntu-latest
           - name: macOS
-            os: macos-14
+            os: macos-latest
           - name: Windows
-            os: windows-2022
+            os: windows-latest
 
     steps:
       - uses: actions/checkout@v4
@@ -29,13 +29,22 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libxrandr-dev libxinerama-dev \
             libxcursor-dev libfontconfig1-dev libfreetype-dev libx11-dev \
-            libxext-dev libxcomposite-dev pkg-config
+            libxext-dev libxcomposite-dev pkg-config xvfb
 
       - name: Configure
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release
 
       - name: Build
         run: cmake --build build --config Release --parallel 4
+
+      - name: Test
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            xvfb-run -a ctest --test-dir build -C Release --output-on-failure
+          else
+            ctest --test-dir build -C Release --output-on-failure
+          fi
 
       - name: Upload plugins
         uses: actions/upload-artifact@v4

@@ -1,6 +1,10 @@
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
+#include "dsp/PitchTracker.h"
+
+#include <atomic>
+#include <vector>
 
 class InstrumentHarmonizerProcessor final : public juce::AudioProcessor
 {
@@ -36,8 +40,26 @@ public:
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
+    /** Latest analysis, safe to read from the UI thread. */
+    struct TrackingSnapshot
+    {
+        float frequency = 0.0f;
+        float clarity = 0.0f;
+        float inputLevelDb = -120.0f;
+        bool voiced = false;
+    };
+    TrackingSnapshot getTrackingSnapshot() const noexcept;
+
 private:
     juce::AudioProcessorValueTreeState state;
+
+    ih::PitchTracker tracker;
+    std::vector<float> monoScratch;
+
+    std::atomic<float> trackedFrequency { 0.0f };
+    std::atomic<float> trackedClarity { 0.0f };
+    std::atomic<float> trackedInputDb { -120.0f };
+    std::atomic<bool>  trackedVoiced { false };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (InstrumentHarmonizerProcessor)
 };
