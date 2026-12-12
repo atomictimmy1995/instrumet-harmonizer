@@ -39,11 +39,12 @@ Formats: **VST3**, **AU** (macOS), and a **Standalone** app. Built with
 - **MIDI switching** (route a MIDI track, pad controller or footswitch to the plugin):
   - Notes 36-43 (C2-G2, the first bank on most pad controllers) select buttons 1-8.
   - Program changes 1-8 always select buttons 1-8.
-  - **Learn** assigns the next note or CC you send to the active button, or to
-    **Next button** / **Previous button** (they wrap around). A CC counts as a press when
+  - The MIDI panel lists all eight buttons (in the same columns as the buttons above,
+    the active one highlighted) plus **Next button** / **Previous button** (they wrap
+    around). **Learn** on any row assigns the next note or CC you send to it. A CC counts as a press when
     it goes to 64 or above, so a sustain pedal (CC 64) works as a footswitch, one step per
     press. A trigger can only do one thing: learning it somewhere else removes it from
-    its old place. **Clear** removes a trigger.
+    its old place. **×** removes a trigger.
   - A button change from MIDI takes effect at the start of the audio block it arrives in.
 - The tuner shows the note you are playing (concert pitch).
 
@@ -123,7 +124,7 @@ cd build && ctest -C Release --output-on-failure
   Live and aligned modes (including the latency reported to the host), silence,
   settings, edited and renamed buttons and MIDI assignments surviving save/reload, the
   tuner, MIDI switching and MIDI learn, the Sensitivity control, and the editor's
-  button-editing controls.
+  button-editing controls and MIDI rows.
   On Linux without a screen, run it with `xvfb-run -a`. Set `IH_SNAPSHOT_DIR` to a
   folder to save a screenshot of the plugin window there.
 

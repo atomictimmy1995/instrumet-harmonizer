@@ -29,12 +29,15 @@ public:
 
     std::function<void()> onLearn, onClear;
 
-    void setContent (const juce::String& title, const juce::String& binding, bool learning);
+    /** highlighted: draws the title in the accent colour (the active button). */
+    void setContent (const juce::String& title, const juce::String& binding, bool learning, bool highlighted = false);
     void resized() override;
+
+    juce::String getBindingText() const { return bindingLabel.getText(); }
 
 private:
     juce::Label titleLabel, bindingLabel;
-    juce::TextButton learnButton { "Learn" }, clearButton { "Clear" };
+    juce::TextButton learnButton { "Learn" }, clearButton { juce::String::fromUTF8 ("\xc3\x97") };
 };
 
 /** Draws rotary knobs whose range is centred on zero (pan) as an arc from the
@@ -64,6 +67,8 @@ public:
     // For tests: the controls that edit the active button.
     juce::TextEditor& getNameEditor() noexcept { return nameEditor; }
     juce::ComboBox& getIntervalBox (int voice) noexcept { return intervalBoxes[static_cast<size_t> (voice)]; }
+    /** Target 0..7 = buttons 1-8, then ih::midiTargetNext and ih::midiTargetPrevious. */
+    MidiBindingRow& getMidiRow (int target) noexcept { return midiRows[static_cast<size_t> (target)]; }
 
 private:
     void timerCallback() override;
@@ -87,7 +92,7 @@ private:
     std::array<juce::ComboBox, ih::voicesPerPreset> intervalBoxes;
     std::array<juce::Label, ih::voicesPerPreset> voiceLabels;
     std::array<juce::Slider, ih::voicesPerPreset> voiceLevelSliders, voicePanSliders;
-    MidiBindingRow buttonMidi, nextMidi, previousMidi;
+    std::array<MidiBindingRow, ih::numMidiTargets> midiRows;
     int shownPreset = -1;
 
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;

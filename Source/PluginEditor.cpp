@@ -103,22 +103,27 @@ MidiBindingRow::MidiBindingRow()
     titleLabel.setColour (juce::Label::textColourId, dimText);
     titleLabel.setFont (juce::FontOptions (13.0f));
     bindingLabel.setColour (juce::Label::textColourId, juce::Colours::white);
+    titleLabel.setMinimumHorizontalScale (1.0f); // long names end in "..." rather than squashing
     bindingLabel.setFont (juce::FontOptions (14.0f));
+    bindingLabel.setMinimumHorizontalScale (1.0f);
     for (auto* b : { &learnButton, &clearButton })
         b->setColour (juce::TextButton::buttonColourId, panel.brighter (0.1f));
     learnButton.setColour (juce::TextButton::buttonOnColourId, accent);
     learnButton.setColour (juce::TextButton::textColourOnId, background);
     learnButton.onClick = [this] { if (onLearn) onLearn(); };
     clearButton.onClick = [this] { if (onClear) onClear(); };
+    clearButton.setTooltip ("Remove this trigger");
 
     for (auto* c : std::initializer_list<juce::Component*> { &titleLabel, &bindingLabel, &learnButton, &clearButton })
         addAndMakeVisible (c);
 }
 
-void MidiBindingRow::setContent (const juce::String& title, const juce::String& binding, bool learning)
+void MidiBindingRow::setContent (const juce::String& title, const juce::String& binding, bool learning, bool highlighted)
 {
     titleLabel.setText (title, juce::dontSendNotification);
-    bindingLabel.setText (learning ? "Press a pad, key or pedal..." : binding, juce::dontSendNotification);
+    titleLabel.setColour (juce::Label::textColourId, highlighted ? accent : dimText);
+    bindingLabel.setText (learning ? "Waiting..." : binding, juce::dontSendNotification);
+    bindingLabel.setTooltip (learning ? "Press a pad, key or pedal to assign it" : juce::String());
     bindingLabel.setColour (juce::Label::textColourId, learning ? accent : juce::Colours::white);
     learnButton.setToggleState (learning, juce::dontSendNotification);
     learnButton.setButtonText (learning ? "Cancel" : "Learn");
@@ -128,10 +133,11 @@ void MidiBindingRow::resized()
 {
     auto area = getLocalBounds();
     titleLabel.setBounds (area.removeFromTop (18));
-    auto row = area.removeFromTop (26);
-    clearButton.setBounds (row.removeFromRight (52));
+    auto row = area.removeFromTop (24);
+    clearButton.setBounds (row.removeFromRight (26));
     row.removeFromRight (4);
-    learnButton.setBounds (row.removeFromRight (60));
+    learnButton.setBounds (row.removeFromRight (58));
+    row.removeFromRight (2);
     bindingLabel.setBounds (row);
 }
 
@@ -231,16 +237,16 @@ InstrumentHarmonizerEditor::InstrumentHarmonizerEditor (InstrumentHarmonizerProc
     }
 
     // MIDI.
-    buttonMidi.onLearn   = [this] { toggleLearn (processorRef.getActivePreset()); };
-    buttonMidi.onClear   = [this] { processorRef.setMidiBinding (processorRef.getActivePreset(), ih::bindingNone); updateTracking(); };
-    nextMidi.onLearn     = [this] { toggleLearn (ih::midiTargetNext); };
-    nextMidi.onClear     = [this] { processorRef.setMidiBinding (ih::midiTargetNext, ih::bindingNone); updateTracking(); };
-    previousMidi.onLearn = [this] { toggleLearn (ih::midiTargetPrevious); };
-    previousMidi.onClear = [this] { processorRef.setMidiBinding (ih::midiTargetPrevious, ih::bindingNone); updateTracking(); };
-    for (auto* row : { &buttonMidi, &nextMidi, &previousMidi })
+    // MIDI: one row per button (laid out like the buttons above), then Next and Previous.
+    for (int t = 0; t < ih::numMidiTargets; ++t)
+    {
+        auto& row = midiRows[static_cast<size_t> (t)];
+        row.onLearn = [this, t] { toggleLearn (t); };
+        row.onClear = [this, t] { processorRef.setMidiBinding (t, ih::bindingNone); updateTracking(); };
         addAndMakeVisible (row);
+    }
 
-    setSize (880, 790);
+    setSize (880, 860);
     updateTracking();
     startTimerHz (30);
 }
@@ -329,9 +335,14 @@ void InstrumentHarmonizerEditor::updateTracking()
 
     const auto learning = processorRef.getMidiLearnTarget();
     auto describe = [this] (int target) { return juce::String (ih::describeBinding (processorRef.getMidiBinding (target))); };
-    buttonMidi.setContent ("Select button " + juce::String (active + 1) + " with", describe (active), learning == active);
-    nextMidi.setContent ("Next button", describe (ih::midiTargetNext), learning == ih::midiTargetNext);
-    previousMidi.setContent ("Previous button", describe (ih::midiTargetPrevious), learning == ih::midiTargetPrevious);
+    for (int t = 0; t < ih::numMidiTargets; ++t)
+    {
+        juce::String title;
+        if (t == ih::midiTargetNext)          title = "Next button";
+        else if (t == ih::midiTargetPrevious) title = "Previous button";
+        else                                  title = juce::String (t + 1) + "  " + processorRef.getPresetName (t);
+        midiRows[static_cast<size_t> (t)].setContent (title, describe (t), learning == t, t == active);
+    }
 
     repaint (tunerArea.getUnion (meterArea));
 }
@@ -426,7 +437,7 @@ void InstrumentHarmonizerEditor::resized()
     area.removeFromTop (44);
 
     // Top row: tuner on the left, knobs on the right.
-    auto top = area.removeFromTop (150);
+    auto top = area.removeFromTop (136);
     tunerArea = top.removeFromLeft (330);
     top.removeFromLeft (20);
     const auto knobWidth = top.getWidth() / 4;
@@ -447,17 +458,27 @@ void InstrumentHarmonizerEditor::resized()
     meterArea = bottom.withSizeKeepingCentre (bottom.getWidth(), 10);
     area.removeFromBottom (14);
 
-    // MIDI panel.
-    midiArea = area.removeFromBottom (86);
+    // MIDI panel: buttons 1-4 and 5-8 in the same columns as the buttons above,
+    // then Next and Previous.
+    midiArea = area.removeFromBottom (180);
     {
         auto inner = midiArea.reduced (14, 8);
         inner.removeFromTop (26);
-        const auto width = (inner.getWidth() - 40) / 3;
-        buttonMidi.setBounds (inner.removeFromLeft (width));
-        inner.removeFromLeft (20);
-        nextMidi.setBounds (inner.removeFromLeft (width));
-        inner.removeFromLeft (20);
-        previousMidi.setBounds (inner);
+        constexpr int gap = 16, rowHeight = 42, rowGap = 6;
+        const auto width = (inner.getWidth() - 3 * gap) / 4;
+        for (int r = 0; r < 3; ++r)
+        {
+            auto line = inner.removeFromTop (rowHeight);
+            inner.removeFromTop (rowGap);
+            for (int c = 0; c < 4; ++c)
+            {
+                const auto target = r < 2 ? r * 4 + c : (c == 0 ? ih::midiTargetNext : c == 1 ? ih::midiTargetPrevious : -1);
+                auto cell = line.removeFromLeft (width);
+                line.removeFromLeft (gap);
+                if (target >= 0)
+                    midiRows[static_cast<size_t> (target)].setBounds (cell);
+            }
+        }
     }
     area.removeFromBottom (14);
 

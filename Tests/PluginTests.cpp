@@ -512,3 +512,37 @@ TEST_CASE ("Editor edits the active button's intervals and name", "[plugin][edit
 
     proc->editorBeingDeleted (editor.get());
 }
+
+TEST_CASE ("Editor shows every button's MIDI trigger at once", "[plugin][editor][midi]")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+
+    auto proc = makeProcessor();
+    proc->setMidiBinding (ih::midiTargetNext, ih::ccBinding (64));
+    std::unique_ptr<juce::AudioProcessorEditor> editor (proc->createEditorIfNeeded());
+    auto* ours = dynamic_cast<InstrumentHarmonizerEditor*> (editor.get());
+    REQUIRE (ours != nullptr);
+
+    for (int b = 0; b < ih::numPresets; ++b)
+    {
+        auto& row = ours->getMidiRow (b);
+        CHECK (row.isVisible());
+        CHECK_FALSE (row.getBounds().isEmpty());
+        CHECK (row.getBindingText() == juce::String (ih::describeBinding (ih::noteBinding (36 + b))));
+    }
+    CHECK (ours->getMidiRow (ih::midiTargetNext).getBindingText() == "CC 64");
+    CHECK (ours->getMidiRow (ih::midiTargetPrevious).getBindingText() == "none");
+
+    // Learning for a button that is not the active one.
+    proc->startMidiLearn (octaveDown);
+    ours->updateTracking();
+    CHECK (ours->getMidiRow (octaveDown).getBindingText() == "Waiting...");
+    CHECK (ours->getMidiRow (doubler).getBindingText() == "Note C2 (36)");
+
+    // No two rows overlap.
+    for (int a = 0; a < ih::numMidiTargets; ++a)
+        for (int b = a + 1; b < ih::numMidiTargets; ++b)
+            CHECK_FALSE (ours->getMidiRow (a).getBounds().intersects (ours->getMidiRow (b).getBounds()));
+
+    proc->editorBeingDeleted (editor.get());
+}
