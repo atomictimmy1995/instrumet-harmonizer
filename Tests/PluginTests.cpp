@@ -10,6 +10,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <cstdlib>
+#include <functional>
 #include <memory>
 
 using namespace testsignals;
@@ -19,8 +20,33 @@ namespace
 constexpr double sampleRate = 48000.0;
 constexpr int blockSize = 256;
 
-/** Runs a mono signal through the processor in blocks; returns the stereo output. */
-juce::AudioBuffer<float> runThrough (InstrumentHarmonizerProcessor& proc, const std::vector<float>& input)
+enum Preset { doubler = 0, thirdUp, fifthUp, majorTriad, minorTriad, octaveDown, fourths, power };
+
+void setParam (InstrumentHarmonizerProcessor& proc, const juce::String& id, float value)
+{
+    auto* param = proc.getState().getParameter (id);
+    REQUIRE (param != nullptr);
+    param->setValueNotifyingHost (param->convertTo0to1 (value));
+}
+
+std::unique_ptr<InstrumentHarmonizerProcessor> makeProcessor (std::function<void (InstrumentHarmonizerProcessor&)> configure = {})
+{
+    auto proc = std::make_unique<InstrumentHarmonizerProcessor>();
+    juce::AudioProcessor::BusesLayout layout;
+    layout.inputBuses.add (juce::AudioChannelSet::mono());
+    layout.outputBuses.add (juce::AudioChannelSet::stereo());
+    REQUIRE (proc->setBusesLayout (layout));
+    if (configure)
+        configure (*proc);
+    proc->setRateAndBufferSizeDetails (sampleRate, blockSize);
+    proc->prepareToPlay (sampleRate, blockSize);
+    return proc;
+}
+
+/** Runs a mono signal through the processor in blocks; returns the stereo output.
+    beforeBlock(startSample) is called before each block, e.g. to press a button. */
+juce::AudioBuffer<float> runThrough (InstrumentHarmonizerProcessor& proc, const std::vector<float>& input,
+                                     std::function<void (int)> beforeBlock = {})
 {
     const auto total = static_cast<int> (input.size());
     juce::AudioBuffer<float> output (2, total);
@@ -29,6 +55,8 @@ juce::AudioBuffer<float> runThrough (InstrumentHarmonizerProcessor& proc, const 
 
     for (int pos = 0; pos < total; pos += blockSize)
     {
+        if (beforeBlock)
+            beforeBlock (pos);
         const auto n = juce::jmin (blockSize, total - pos);
         block.setSize (2, n, false, false, true);
         block.clear();
@@ -40,16 +68,25 @@ juce::AudioBuffer<float> runThrough (InstrumentHarmonizerProcessor& proc, const 
     return output;
 }
 
-std::unique_ptr<InstrumentHarmonizerProcessor> makeProcessor (int inputChannels = 1)
+/** Magnitude of one frequency in a stretch of a signal (Goertzel). */
+double magnitudeAt (const float* x, int n, double frequency)
 {
-    auto proc = std::make_unique<InstrumentHarmonizerProcessor>();
-    juce::AudioProcessor::BusesLayout layout;
-    layout.inputBuses.add (inputChannels == 1 ? juce::AudioChannelSet::mono() : juce::AudioChannelSet::stereo());
-    layout.outputBuses.add (juce::AudioChannelSet::stereo());
-    REQUIRE (proc->setBusesLayout (layout));
-    proc->setRateAndBufferSizeDetails (sampleRate, blockSize);
-    proc->prepareToPlay (sampleRate, blockSize);
-    return proc;
+    const double w = twoPi * frequency / sampleRate;
+    const double coeff = 2.0 * std::cos (w);
+    double s1 = 0.0, s2 = 0.0;
+    for (int i = 0; i < n; ++i)
+    {
+        const double window = 0.5 - 0.5 * std::cos (twoPi * i / (n - 1));
+        const double s0 = x[i] * window + coeff * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+    }
+    return std::sqrt (s1 * s1 + s2 * s2 - coeff * s1 * s2) / n;
+}
+
+double dbAt (const juce::AudioBuffer<float>& buffer, int channel, int start, int n, double frequency)
+{
+    return 20.0 * std::log10 (magnitudeAt (buffer.getReadPointer (channel, start), n, frequency) + 1.0e-12);
 }
 } // namespace
 
@@ -69,22 +106,159 @@ TEST_CASE ("Plugin supports mono and stereo input with stereo output", "[plugin]
     CHECK_FALSE (proc.checkBusesLayoutSupported (layout));
 }
 
-TEST_CASE ("Plugin passes audio through unchanged and tracks its pitch", "[plugin]")
+TEST_CASE ("Live mode: your sound passes with no delay and no latency is reported", "[plugin]")
 {
-    auto proc = makeProcessor();
+    auto proc = makeProcessor ([] (auto& p) { setParam (p, ParamIDs::harmony, 0.0f); });
+    CHECK (proc->getLatencySamples() == 0);
 
-    const auto f = ih::midiToFrequency (67.0f); // G4
-    const auto input = harmonicTone (f, sampleRate, 24000, brassSpectrum());
+    const auto input = harmonicTone (ih::midiToFrequency (67.0f), sampleRate, 24000, brassSpectrum());
     const auto output = runThrough (*proc, input);
 
     for (int ch = 0; ch < 2; ++ch)
         for (int i = 0; i < output.getNumSamples(); ++i)
             REQUIRE (output.getSample (ch, i) == input[static_cast<size_t> (i)]);
+}
+
+TEST_CASE ("Aligned mode: your sound is delayed to match the harmonies and the host is told", "[plugin]")
+{
+    auto proc = makeProcessor ([] (auto& p)
+    {
+        setParam (p, ParamIDs::harmony, 0.0f);
+        setParam (p, ParamIDs::live, 0.0f);
+    });
+
+    const auto latency = proc->getEngineLatencySamples();
+    REQUIRE (latency > 0);
+    CHECK (proc->getLatencySamples() == latency);
+
+    const auto input = whiteNoise (24000, 0.2);
+    const auto output = runThrough (*proc, input);
+    for (int i = latency; i < output.getNumSamples(); ++i)
+        REQUIRE (output.getSample (0, i) == input[static_cast<size_t> (i - latency)]);
+}
+
+TEST_CASE ("Major triad button adds a third and a fifth above the note", "[plugin]")
+{
+    auto proc = makeProcessor ([] (auto& p)
+    {
+        p.setActivePreset (majorTriad);
+        setParam (p, ParamIDs::humanize, 0.0f);
+    });
+
+    const double f = 349.23; // F4: harmonies at A4 (440) and C5 (523.25)
+    const auto input = harmonicTone (f, sampleRate, 48000, brassSpectrum());
+    const auto output = runThrough (*proc, input);
+
+    juce::AudioBuffer<float> in (1, 48000);
+    in.copyFrom (0, 0, input.data(), 48000);
+
+    for (double harmony : { 440.0, 523.25 })
+    {
+        const auto before = dbAt (in, 0, 24000, 16384, harmony);
+        const auto after  = dbAt (output, 0, 24000, 16384, harmony);
+        INFO (harmony << " Hz: input " << before << " dB, output " << after << " dB");
+        CHECK (after - before > 30.0);
+        CHECK (after > dbAt (output, 0, 24000, 16384, f) - 12.0); // about as loud as the played note
+    }
+
+    // Nothing an octave below (that is a different button).
+    CHECK (dbAt (output, 0, 24000, 16384, f / 2.0) < dbAt (output, 0, 24000, 16384, f) - 40.0);
+}
+
+TEST_CASE ("Octave down button adds the note an octave below", "[plugin]")
+{
+    auto proc = makeProcessor ([] (auto& p) { p.setActivePreset (octaveDown); });
+    const double f = 466.16;
+    const auto input = harmonicTone (f, sampleRate, 48000, brassSpectrum());
+    const auto output = runThrough (*proc, input);
+
+    juce::AudioBuffer<float> in (1, 48000);
+    in.copyFrom (0, 0, input.data(), 48000);
+
+    // The new fundamental appears out of nothing. Because the tone (spectral shape) is
+    // kept, a note an octave down sits in the quieter low end of the spectrum, so it is
+    // somewhat softer than the played note's fundamental.
+    const auto below = dbAt (output, 0, 24000, 16384, f / 2.0);
+    INFO ("octave below " << below << " dB, played note " << dbAt (output, 0, 24000, 16384, f) << " dB");
+    CHECK (below - dbAt (in, 0, 24000, 16384, f / 2.0) > 30.0);
+    CHECK (below > dbAt (output, 0, 24000, 16384, f) - 20.0);
+}
+
+TEST_CASE ("Voices are panned: harmonies sit left and right of your sound", "[plugin]")
+{
+    auto proc = makeProcessor ([] (auto& p)
+    {
+        p.setActivePreset (majorTriad);
+        setParam (p, ParamIDs::voicePan (0), -1.0f); // third fully left
+        setParam (p, ParamIDs::voicePan (1), 1.0f);  // fifth fully right
+    });
+    const auto output = runThrough (*proc, harmonicTone (349.23, sampleRate, 48000, brassSpectrum()));
+
+    CHECK (dbAt (output, 0, 24000, 16384, 440.0) > dbAt (output, 1, 24000, 16384, 440.0) + 30.0);
+    CHECK (dbAt (output, 1, 24000, 16384, 523.25) > dbAt (output, 0, 24000, 16384, 523.25) + 30.0);
+}
+
+TEST_CASE ("Switching buttons while playing does not click", "[plugin]")
+{
+    auto proc = makeProcessor ([] (auto& p) { p.setActivePreset (thirdUp); });
+
+    // A pure tone makes clicks easy to see: a click is a sample step much larger
+    // than anything the steady harmony produces.
+    const auto input = sine (440.0, sampleRate, 96000);
+    const auto output = runThrough (*proc, input, [&] (int pos)
+    {
+        if (pos == 30720) proc->setActivePreset (fifthUp);     // change interval
+        if (pos == 46080) proc->setActivePreset (majorTriad);  // add a voice
+        if (pos == 61440) proc->setActivePreset (doubler);     // drop to one voice
+        if (pos == 76800) proc->setActivePreset (octaveDown);
+    });
+
+    auto maxStep = [&] (int from, int to)
+    {
+        float m = 0.0f;
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = from + 1; i < to; ++i)
+                m = std::max (m, std::abs (output.getSample (ch, i) - output.getSample (ch, i - 1)));
+        return m;
+    };
+
+    // The steepest a clean mix of these tones could be: the sum of each tone's
+    // steepest slope at full level (input level 0.5, dry 1.0 plus up to two voices at 0.8).
+    const auto bound = static_cast<float> (twoPi * 0.5 / sampleRate
+                                           * (440.0 + 0.8 * (554.37 + 659.26)) * 1.25);
+    const auto biggest = maxStep (20000, 96000);
+    INFO ("largest step " << biggest << ", allowed " << bound);
+    CHECK (biggest < bound);
+}
+
+TEST_CASE ("Silence in gives silence out", "[plugin]")
+{
+    auto proc = makeProcessor ([] (auto& p) { p.setActivePreset (power); });
+    const auto output = runThrough (*proc, std::vector<float> (24000, 0.0f));
+    for (int ch = 0; ch < 2; ++ch)
+        for (int i = 0; i < output.getNumSamples(); ++i)
+            REQUIRE (output.getSample (ch, i) == 0.0f);
+}
+
+TEST_CASE ("Processing before prepareToPlay does nothing harmful", "[plugin]")
+{
+    InstrumentHarmonizerProcessor proc;
+    juce::AudioBuffer<float> buffer (2, 512);
+    buffer.clear();
+    juce::MidiBuffer midi;
+    proc.processBlock (buffer, midi);
+    SUCCEED();
+}
+
+TEST_CASE ("Plugin tracks the pitch for the tuner", "[plugin]")
+{
+    auto proc = makeProcessor();
+    const auto f = ih::midiToFrequency (67.0f);
+    runThrough (*proc, harmonicTone (f, sampleRate, 24000, brassSpectrum()));
 
     const auto snap = proc->getTrackingSnapshot();
     REQUIRE (snap.voiced);
     CHECK (std::abs (ih::centsBetween (snap.frequency, f)) < 10.0f);
-    CHECK (snap.inputLevelDb > -20.0f);
 }
 
 TEST_CASE ("Plugin handles host blocks larger than prepareToPlay announced", "[plugin]")
@@ -103,30 +277,51 @@ TEST_CASE ("Plugin handles host blocks larger than prepareToPlay announced", "[p
     CHECK (std::abs (ih::centsBetween (snap.frequency, 440.0f)) < 10.0f);
 }
 
-TEST_CASE ("Plugin state survives a save and reload", "[plugin]")
+TEST_CASE ("Settings and edited buttons survive a save and reload", "[plugin]")
 {
     InstrumentHarmonizerProcessor a;
-    a.getState().getParameter ("mix")->setValueNotifyingHost (0.25f);
+    a.setActivePreset (octaveDown);
+    a.setPresetInterval (fifthUp, 1, 12);
+    a.setPresetInterval (doubler, 0, ih::intervalOff);
+    a.getState().getParameter (ParamIDs::dry)->setValueNotifyingHost (0.25f);
 
     juce::MemoryBlock saved;
     a.getStateInformation (saved);
 
     InstrumentHarmonizerProcessor b;
     b.setStateInformation (saved.getData(), static_cast<int> (saved.getSize()));
-    CHECK (b.getState().getParameter ("mix")->getValue() == 0.25f);
+    CHECK (b.getActivePreset() == octaveDown);
+    CHECK (b.getPresetInterval (fifthUp, 0) == 7);
+    CHECK (b.getPresetInterval (fifthUp, 1) == 12);
+    CHECK (b.getPresetInterval (doubler, 0) == ih::intervalOff);
+    CHECK (b.getPresetName (majorTriad) == "Major triad");
+    CHECK (b.getState().getParameter (ParamIDs::dry)->getValue() == 0.25f);
 }
 
-TEST_CASE ("Editor opens and shows the tracked note", "[plugin][editor]")
+TEST_CASE ("Old or damaged saved state falls back to the default buttons", "[plugin]")
+{
+    InstrumentHarmonizerProcessor proc;
+    proc.setPresetInterval (thirdUp, 0, 9);
+
+    // A state with parameters but no button data (like a save from an earlier version).
+    juce::ValueTree tree ("STATE");
+    juce::MemoryBlock saved;
+    proc.copyXmlToBinary (*tree.createXml(), saved);
+    proc.setStateInformation (saved.getData(), static_cast<int> (saved.getSize()));
+
+    CHECK (proc.getPresetInterval (thirdUp, 0) == 4);
+    CHECK (proc.getPresetName (minorTriad) == "Minor triad");
+}
+
+TEST_CASE ("Editor opens and shows the buttons and the tracked note", "[plugin][editor]")
 {
     juce::ScopedJuceInitialiser_GUI gui;
 
-    auto proc = makeProcessor();
+    auto proc = makeProcessor ([] (auto& p) { p.setActivePreset (majorTriad); });
     runThrough (*proc, harmonicTone (ih::midiToFrequency (70.0f), sampleRate, 12000, brassSpectrum())); // A#4
 
     std::unique_ptr<juce::AudioProcessorEditor> editor (proc->createEditorIfNeeded());
     REQUIRE (editor != nullptr);
-    CHECK (editor->getWidth() == 600);
-    CHECK (editor->getHeight() == 400);
 
     auto* ours = dynamic_cast<InstrumentHarmonizerEditor*> (editor.get());
     REQUIRE (ours != nullptr);

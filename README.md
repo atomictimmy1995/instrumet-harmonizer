@@ -9,12 +9,28 @@ MIDI footswitch or pad.
 Formats: **VST3**, **AU** (macOS), and a **Standalone** app. Built with
 [JUCE](https://juce.com) 8.
 
-> Status: early development. The pitch tracker and the pitch-shifting engine are
-> built and tested, but not yet connected to the plugin's audio output: the plugin
-> currently shows a tuner and passes audio through unchanged. See
-> [`docs/PLAN.md`](docs/PLAN.md) for the roadmap.
+> Status: early development, but it harmonizes. Tested with synthetic tones only so
+> far; not yet tried with a real trumpet or in a DAW. See [`docs/PLAN.md`](docs/PLAN.md)
+> for the roadmap.
 
-![Current plugin window](docs/images/tuner.png)
+![Plugin window](docs/images/plugin-window.png)
+
+## Using it
+
+- **Harmony buttons 1-8**: each adds up to four harmony voices at fixed intervals
+  (semitones). Defaults: Doubler (0), Third up (+4), Fifth up (+7), Major triad (+4 +7),
+  Minor triad (+3 +7), Octave down (-12), Fourths (+5 +10), Power (+7 +12). Switching
+  while you play fades voices in and out over 20 ms, so there are no clicks. The active
+  button is also a host parameter ("Harmony button"), so it can be automated.
+- **Your sound / Harmony**: levels of your own sound and of the harmony voices.
+- **Humanize**: makes each voice drift slightly in pitch (a few cents) and come in a
+  little late (9-24 ms), like separate players instead of perfect copies.
+- **Live** (on by default): you hear your own sound with no delay; the harmonies come
+  about 21 ms later. Turn it off when mixing: your sound is then delayed by the same
+  amount and the delay is reported to the DAW, so everything lines up exactly.
+- Per-voice level and pan are host parameters (voices 1-4 are spread left and right
+  by default).
+- The tuner shows the note you are playing (concert pitch).
 
 ## Building
 
@@ -56,15 +72,22 @@ Built files are in `build/InstrumentHarmonizer_artefacts/Release/`:
 
 ![Spectrogram: original, major triad, octave below](docs/images/step3-spectrogram.png)
 
-### Listening examples
+### Running audio through the plugin offline
 
-`ih_render_demo` writes WAV files of a synthetic brass-like phrase (not a real
-trumpet) with several harmonies:
+`ih_render` runs a WAV/AIFF/FLAC file (or a built-in synthetic brass phrase) through
+the real plugin and writes a stereo WAV. It is the quickest way to hear a recording
+harmonized without a DAW:
 
 ```sh
-cmake --build build --target ih_render_demo
-mkdir -p examples-audio && ./build/ih_render_demo examples-audio
+cmake --build build --target ih_render
+./build/ih_render my-trumpet.wav harmonized.wav --button 4
+./build/ih_render --demo demo.wav --sequence 2,4,6 --every 1.0 --humanize 0.5
 ```
+
+Options: `--button N` (1-8), `--sequence A,B,C` with `--every SECONDS`,
+`--humanize X`, `--dry X`, `--harmony X` (0-1), `--aligned` (Live off).
+
+`ih_render_demo` writes the pitch shifter's raw output for a few fixed harmonies.
 
 ## Tests
 
@@ -77,8 +100,12 @@ cd build && ctest -C Release --output-on-failure
   The pitch shifter: output pitch within 10 cents for shifts from an octave down to an
   octave up, tone (spectral brightness) kept within 20%, level within 3 dB, no clicks,
   silence handling, following note changes, and identical output for any host block size.
-- `ih_plugin_tests`: loads the real plugin, checks audio passes through untouched,
-  that the tracked pitch reaches the tuner, and that settings survive save/reload.
+- `ih_tests` also covers the harmony buttons and the per-voice mixing (fades, pan,
+  humanize detune and delay).
+- `ih_plugin_tests`: loads the real plugin. Checks that the buttons add the right
+  harmonies (measured in the spectrum), panning, click-free switching while playing,
+  Live and aligned modes (including the latency reported to the host), silence,
+  settings and edited buttons surviving save/reload, and the tuner.
   On Linux without a screen, run it with `xvfb-run -a`. Set `IH_SNAPSHOT_DIR` to a
   folder to save a screenshot of the plugin window there.
 

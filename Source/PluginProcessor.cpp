@@ -1,10 +1,41 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
-namespace ParamIDs
+juce::String ParamIDs::voiceLevel (int voice) { return "voice" + juce::String (voice + 1) + "Level"; }
+juce::String ParamIDs::voicePan (int voice)   { return "voice" + juce::String (voice + 1) + "Pan"; }
+
+namespace
 {
-    inline constexpr auto mix = "mix";
+const juce::Identifier presetsTreeId ("PRESETS");
+const juce::Identifier presetTreeId ("PRESET");
+const juce::Identifier nameId ("name");
+
+juce::Identifier intervalId (int voice) { return juce::Identifier ("voice" + juce::String (voice + 1)); }
+
+constexpr float defaultPans[] = { -0.5f, 0.5f, -0.25f, 0.25f };
+
+juce::AudioParameterFloatAttributes percent()
+{
+    return juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction ([] (float v, int) { return juce::String (juce::roundToInt (v * 100.0f)) + "%"; })
+        .withValueFromStringFunction ([] (const juce::String& t) { return t.retainCharacters ("0123456789.").getFloatValue() / 100.0f; });
 }
+
+juce::AudioParameterFloatAttributes panText()
+{
+    return juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction ([] (float v, int)
+        {
+            const auto amount = juce::roundToInt (std::abs (v) * 100.0f);
+            return amount == 0 ? juce::String ("C") : (v < 0.0f ? "L" : "R") + juce::String (amount);
+        })
+        .withValueFromStringFunction ([] (const juce::String& t)
+        {
+            const auto amount = t.retainCharacters ("0123456789.").getFloatValue() / 100.0f;
+            return t.trimStart().startsWithIgnoreCase ("L") ? -amount : amount;
+        });
+}
+} // namespace
 
 InstrumentHarmonizerProcessor::InstrumentHarmonizerProcessor()
     : AudioProcessor (BusesProperties()
@@ -12,24 +43,173 @@ InstrumentHarmonizerProcessor::InstrumentHarmonizerProcessor()
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       state (*this, nullptr, "STATE", createParameterLayout())
 {
+    presetParam   = state.getRawParameterValue (ParamIDs::preset);
+    dryParam      = state.getRawParameterValue (ParamIDs::dry);
+    harmonyParam  = state.getRawParameterValue (ParamIDs::harmony);
+    humanizeParam = state.getRawParameterValue (ParamIDs::humanize);
+    liveParam     = state.getRawParameterValue (ParamIDs::live);
+    for (int v = 0; v < ih::voicesPerPreset; ++v)
+    {
+        voiceLevelParams[static_cast<size_t> (v)] = state.getRawParameterValue (ParamIDs::voiceLevel (v));
+        voicePanParams[static_cast<size_t> (v)]   = state.getRawParameterValue (ParamIDs::voicePan (v));
+    }
+
+    ensurePresetTree();
+    loadPresetsFromState();
+
+    state.addParameterListener (ParamIDs::live, this);
+}
+
+InstrumentHarmonizerProcessor::~InstrumentHarmonizerProcessor()
+{
+    state.removeParameterListener (ParamIDs::live, this);
+    cancelPendingUpdate();
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout InstrumentHarmonizerProcessor::createParameterLayout()
 {
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
-    layout.add (std::make_unique<juce::AudioParameterFloat> (
-        juce::ParameterID { ParamIDs::mix, 1 }, "Mix",
-        juce::NormalisableRange<float> (0.0f, 1.0f), 1.0f,
-        juce::AudioParameterFloatAttributes()
-            .withStringFromValueFunction ([] (float v, int) { return juce::String (juce::roundToInt (v * 100.0f)) + "%"; })
-            .withValueFromStringFunction ([] (const juce::String& t) { return t.retainCharacters ("0123456789.").getFloatValue() / 100.0f; })));
+
+    juce::StringArray buttons;
+    for (int i = 0; i < ih::numPresets; ++i)
+        buttons.add ("Button " + juce::String (i + 1));
+
+    layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { ParamIDs::preset, 1 }, "Harmony button", buttons, 3));
+    layout.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { ParamIDs::dry, 1 }, "Dry level",
+                                                             juce::NormalisableRange<float> (0.0f, 1.0f), 1.0f, percent()));
+    layout.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { ParamIDs::harmony, 1 }, "Harmony level",
+                                                             juce::NormalisableRange<float> (0.0f, 1.0f), 0.8f, percent()));
+    layout.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { ParamIDs::humanize, 1 }, "Humanize",
+                                                             juce::NormalisableRange<float> (0.0f, 1.0f), 0.3f, percent()));
+    layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { ParamIDs::live, 1 }, "Live (no dry delay)", true));
+
+    for (int v = 0; v < ih::voicesPerPreset; ++v)
+    {
+        const auto n = juce::String (v + 1);
+        layout.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { ParamIDs::voiceLevel (v), 1 }, "Voice " + n + " level",
+                                                                 juce::NormalisableRange<float> (0.0f, 1.0f), 1.0f, percent()));
+        layout.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { ParamIDs::voicePan (v), 1 }, "Voice " + n + " pan",
+                                                                 juce::NormalisableRange<float> (-1.0f, 1.0f), defaultPans[v], panText()));
+    }
     return layout;
+}
+
+//==============================================================================
+juce::ValueTree InstrumentHarmonizerProcessor::getPresetTree()
+{
+    return state.state.getChildWithName (presetsTreeId);
+}
+
+void InstrumentHarmonizerProcessor::ensurePresetTree()
+{
+    auto tree = getPresetTree();
+    if (tree.isValid() && tree.getNumChildren() == ih::numPresets)
+        return;
+
+    if (tree.isValid())
+        state.state.removeChild (tree, nullptr);
+
+    tree = juce::ValueTree (presetsTreeId);
+    for (const auto& preset : ih::defaultPresets())
+    {
+        juce::ValueTree child (presetTreeId);
+        child.setProperty (nameId, juce::String (preset.name), nullptr);
+        for (int v = 0; v < ih::voicesPerPreset; ++v)
+            child.setProperty (intervalId (v), preset.intervals[static_cast<size_t> (v)], nullptr);
+        tree.appendChild (child, nullptr);
+    }
+    state.state.appendChild (tree, nullptr);
+}
+
+void InstrumentHarmonizerProcessor::loadPresetsFromState()
+{
+    const auto tree = getPresetTree();
+    for (int p = 0; p < ih::numPresets; ++p)
+        for (int v = 0; v < ih::voicesPerPreset; ++v)
+        {
+            const auto value = tree.getChild (p).getProperty (intervalId (v), ih::intervalOff);
+            presetIntervals[static_cast<size_t> (p * ih::voicesPerPreset + v)].store (ih::sanitiseInterval (static_cast<int> (value)));
+        }
+}
+
+int InstrumentHarmonizerProcessor::getActivePreset() const noexcept
+{
+    return juce::jlimit (0, ih::numPresets - 1, static_cast<int> (presetParam->load()));
+}
+
+void InstrumentHarmonizerProcessor::setActivePreset (int index)
+{
+    if (auto* param = state.getParameter (ParamIDs::preset))
+        param->setValueNotifyingHost (param->convertTo0to1 (static_cast<float> (juce::jlimit (0, ih::numPresets - 1, index))));
+}
+
+juce::String InstrumentHarmonizerProcessor::getPresetName (int preset) const
+{
+    return state.state.getChildWithName (presetsTreeId).getChild (preset).getProperty (nameId).toString();
+}
+
+int InstrumentHarmonizerProcessor::getPresetInterval (int preset, int voice) const noexcept
+{
+    if (preset < 0 || preset >= ih::numPresets || voice < 0 || voice >= ih::voicesPerPreset)
+        return ih::intervalOff;
+    return presetIntervals[static_cast<size_t> (preset * ih::voicesPerPreset + voice)].load();
+}
+
+void InstrumentHarmonizerProcessor::setPresetInterval (int preset, int voice, int semitones)
+{
+    if (preset < 0 || preset >= ih::numPresets || voice < 0 || voice >= ih::voicesPerPreset)
+        return;
+
+    const auto value = ih::sanitiseInterval (semitones);
+    presetIntervals[static_cast<size_t> (preset * ih::voicesPerPreset + voice)].store (value);
+    getPresetTree().getChild (preset).setProperty (intervalId (voice), value, nullptr);
+}
+
+//==============================================================================
+int InstrumentHarmonizerProcessor::reportedLatency() const noexcept
+{
+    // In Live mode the dry signal is not delayed, so the host has nothing to compensate.
+    return liveParam->load() >= 0.5f ? 0 : engine.getLatencySamples();
+}
+
+void InstrumentHarmonizerProcessor::parameterChanged (const juce::String& parameterID, float)
+{
+    if (parameterID == ParamIDs::live)
+        triggerAsyncUpdate();
+}
+
+void InstrumentHarmonizerProcessor::handleAsyncUpdate()
+{
+    setLatencySamples (reportedLatency());
 }
 
 void InstrumentHarmonizerProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
-    tracker.prepare (sampleRate);
-    monoScratch.assign (static_cast<size_t> (juce::jmax (samplesPerBlock, 512)), 0.0f);
+    engine.prepare (sampleRate);
+    for (int v = 0; v < ih::voicesPerPreset; ++v)
+    {
+        auto& voice = voices[static_cast<size_t> (v)];
+        voice.prepare (sampleRate, v);
+        voice.setPan (voicePanParams[static_cast<size_t> (v)]->load());
+        voice.setHumanize (humanizeParam->load());
+        voice.reset();
+    }
+
+    const auto chunk = static_cast<size_t> (juce::jmax (samplesPerBlock, 512));
+    monoScratch.assign (chunk, 0.0f);
+    for (auto& s : voiceScratch)
+        s.assign (chunk, 0.0f);
+
+    for (auto& d : dryDelay)
+        d.assign (static_cast<size_t> (juce::jmax (1, engine.getLatencySamples())), 0.0f);
+    dryDelayPos = 0;
+
+    dryGain.reset (sampleRate, 0.02);
+    dryGain.setCurrentAndTargetValue (dryParam->load());
+    liveMix.reset (sampleRate, 0.02);
+    liveMix.setCurrentAndTargetValue (liveParam->load() >= 0.5f ? 1.0f : 0.0f);
+
+    setLatencySamples (reportedLatency());
 }
 
 bool InstrumentHarmonizerProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -49,41 +229,86 @@ void InstrumentHarmonizerProcessor::processBlock (juce::AudioBuffer<float>& buff
 
     const auto numIn  = getTotalNumInputChannels();
     const auto numOut = getTotalNumOutputChannels();
-
-    // Pitch tracking runs on a mono mix of the input. Long blocks are handled in
-    // chunks so nothing is allocated here.
     const auto numSamples = buffer.getNumSamples();
+
+    for (auto ch = juce::jmax (numIn, 2); ch < numOut; ++ch)
+        buffer.clear (ch, 0, numSamples);
+
+    if (numIn < 1 || numOut < 2 || monoScratch.empty()) // monoScratch is empty before prepareToPlay()
+        return;
+
+    // Apply the current settings to the voices (they smooth every change themselves).
+    const auto preset = getActivePreset();
+    const auto harmony = harmonyParam->load();
+    const auto humanize = humanizeParam->load();
+    for (int v = 0; v < ih::voicesPerPreset; ++v)
+    {
+        auto& voice = voices[static_cast<size_t> (v)];
+        voice.setInterval (presetIntervals[static_cast<size_t> (preset * ih::voicesPerPreset + v)].load (std::memory_order_relaxed));
+        voice.setLevel (harmony * voiceLevelParams[static_cast<size_t> (v)]->load());
+        voice.setPan (voicePanParams[static_cast<size_t> (v)]->load());
+        voice.setHumanize (humanize);
+    }
+    dryGain.setTargetValue (dryParam->load());
+    liveMix.setTargetValue (liveParam->load() >= 0.5f ? 1.0f : 0.0f);
+
     const auto chunkSize = static_cast<int> (monoScratch.size());
+    const auto delaySize = static_cast<int> (dryDelay[0].size());
+
     for (int start = 0; start < numSamples; start += chunkSize)
     {
         const auto n = juce::jmin (chunkSize, numSamples - start);
 
-        if (numIn == 1)
+        // Mono mix of the input for pitch tracking and shifting.
+        juce::FloatVectorOperations::copy (monoScratch.data(), buffer.getReadPointer (0, start), n);
+        if (numIn > 1)
         {
-            tracker.process (buffer.getReadPointer (0, start), n);
-        }
-        else if (numIn > 1)
-        {
-            juce::FloatVectorOperations::copy (monoScratch.data(), buffer.getReadPointer (0, start), n);
             for (int ch = 1; ch < numIn; ++ch)
                 juce::FloatVectorOperations::add (monoScratch.data(), buffer.getReadPointer (ch, start), n);
             juce::FloatVectorOperations::multiply (monoScratch.data(), 1.0f / static_cast<float> (numIn), n);
-            tracker.process (monoScratch.data(), n);
         }
+
+        std::array<float*, ih::voicesPerPreset> voiceOut {};
+        for (int v = 0; v < ih::voicesPerPreset; ++v)
+        {
+            voiceOut[static_cast<size_t> (v)] = voiceScratch[static_cast<size_t> (v)].data();
+            engine.setVoiceRatio (v, voices[static_cast<size_t> (v)].advanceRatio (n));
+        }
+        engine.process (monoScratch.data(), n, voiceOut.data(), ih::voicesPerPreset, nullptr);
+
+        // Dry signal: a mono input goes to both sides. It always runs through a delay
+        // matching the harmonies, and Live mode crossfades to the undelayed signal.
+        if (numIn == 1)
+            buffer.copyFrom (1, start, buffer, 0, start, n);
+
+        auto* left = buffer.getWritePointer (0, start);
+        auto* right = buffer.getWritePointer (1, start);
+        auto& delayL = dryDelay[0];
+        auto& delayR = dryDelay[1];
+
+        for (int i = 0; i < n; ++i)
+        {
+            const auto delayedL = delayL[static_cast<size_t> (dryDelayPos)];
+            const auto delayedR = delayR[static_cast<size_t> (dryDelayPos)];
+            delayL[static_cast<size_t> (dryDelayPos)] = left[i];
+            delayR[static_cast<size_t> (dryDelayPos)] = right[i];
+            dryDelayPos = (dryDelayPos + 1) % delaySize;
+
+            const auto live = liveMix.getNextValue();
+            const auto gain = dryGain.getNextValue();
+            left[i]  = gain * (live * left[i]  + (1.0f - live) * delayedL);
+            right[i] = gain * (live * right[i] + (1.0f - live) * delayedR);
+        }
+
+        for (int v = 0; v < ih::voicesPerPreset; ++v)
+            voices[static_cast<size_t> (v)].process (voiceScratch[static_cast<size_t> (v)].data(), left, right, n);
     }
 
-    const auto& pitch = tracker.getLatest();
+    const auto& pitch = engine.getLatestPitch();
     trackedFrequency.store (pitch.frequency, std::memory_order_relaxed);
     trackedClarity.store (pitch.clarity, std::memory_order_relaxed);
     trackedInputDb.store (pitch.rmsDb, std::memory_order_relaxed);
     trackedVoiced.store (pitch.voiced, std::memory_order_relaxed);
-
-    // Audio is still passed through unchanged. A mono input is copied to both output channels.
-    if (numIn == 1 && numOut >= 2)
-        buffer.copyFrom (1, 0, buffer, 0, 0, buffer.getNumSamples());
-
-    for (auto ch = juce::jmax (numIn, 2); ch < numOut; ++ch)
-        buffer.clear (ch, 0, buffer.getNumSamples());
 }
 
 InstrumentHarmonizerProcessor::TrackingSnapshot InstrumentHarmonizerProcessor::getTrackingSnapshot() const noexcept
@@ -111,7 +336,12 @@ void InstrumentHarmonizerProcessor::setStateInformation (const void* data, int s
 {
     if (auto xml = getXmlFromBinary (data, sizeInBytes))
         if (xml->hasTagName (state.state.getType()))
+        {
             state.replaceState (juce::ValueTree::fromXml (*xml));
+            ensurePresetTree();
+            loadPresetsFromState();
+            triggerAsyncUpdate(); // the Live setting may have changed the latency
+        }
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()

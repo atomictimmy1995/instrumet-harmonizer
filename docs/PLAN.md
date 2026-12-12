@@ -70,7 +70,13 @@ Buttons (UI / MIDI CC / keyswitch) ─► active preset → interval per voice (
   3 x the longest period + 4 samples, which is 994 samples (20.7 ms) at 48 kHz. Measured: pitch within
   about 2 cents, brightness within about 15%, level within about 2 dB for notes up to Bb4. Plus the
   `ih_render_demo` tool for listening examples.
-- [ ] Step 4: `Voice` (detune, delay, pan, level) + `Presets` + processor wiring.
+- [x] Step 4: `HarmonyVoice` (interval, humanize detune/drift/delay, level, pan, 20 ms fades),
+  `Presets` (8 default buttons, stored in the plugin state), processor wiring with a Live switch
+  (dry undelayed, latency 0) or aligned mode (dry delayed, latency reported). The editor now has
+  the 8 buttons, Your sound/Harmony/Humanize knobs and the Live switch.
+- [x] Step 6 (early): `ih_render` runs a WAV file or the demo phrase through the real plugin.
+- [ ] Step 5: interval editors per button, button renaming, per-voice level/pan in the UI,
+  tracking sensitivity, MIDI switching of buttons (CC / notes, MIDI learn).
 
 ## Step 1 details (done)
 The goal is a pass-through plugin that compiles as VST3 and Standalone on Linux here. The CMake is written so the same project builds VST3 and AU on macOS and VST3 on Windows.
