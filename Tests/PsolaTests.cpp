@@ -340,3 +340,110 @@ TEST_CASE ("Legato jumps and wide vibrato never play a cut-off grain", "[psola][
             CHECK (grainTiming (input, semitones, blockSize, 0).first == 0);
         }
 }
+
+namespace
+{
+/** First sample from `from` where y's ~2 ms RMS reaches half its level at the end of y. */
+size_t halfLevelTime (const std::vector<float>& y, size_t from)
+{
+    constexpr int w = 96;
+    const auto windowRms = [&] (size_t i)
+    {
+        double a = 0.0;
+        for (int k = 0; k < w; ++k)
+            a += static_cast<double> (y[i + k]) * y[i + k];
+        return std::sqrt (a / w);
+    };
+    const auto target = 0.5 * windowRms (y.size() - 4 * w);
+    auto i = from;
+    while (i + w < y.size() && windowRms (i) < target)
+        ++i;
+    return i;
+}
+
+/** Magnitude of y near `frequency` in a 4 ms Hann window starting at `start`. */
+double bandLevel (const std::vector<float>& y, size_t start, double frequency)
+{
+    constexpr int n = 192;
+    const auto c = 2.0 * std::cos (twoPi * frequency / sr);
+    double s1 = 0.0, s2 = 0.0;
+    for (int i = 0; i < n; ++i)
+    {
+        const auto window = 0.5 - 0.5 * std::cos (twoPi * i / (n - 1));
+        const auto s0 = y[start + static_cast<size_t> (i)] * window + c * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+    }
+    return std::sqrt (s1 * s1 + s2 * s2 - c * s1 * s2);
+}
+} // namespace
+
+TEST_CASE ("Harmonies start with the note, not when the tracker recognises it", "[psola][attack]")
+{
+    // The pitch tracker recognises a note only once its analysis window holds it.
+    // Pitch marks are then filled in back to where the note began, so the harmony
+    // starts together with your (delayed) note.
+    for (double f : { 233.1, 330.0, 440.0, 660.0 })
+    {
+        constexpr int silence = 9600;
+        std::vector<float> input (silence, 0.0f);
+        auto tone = harmonicTone (f, sr, length / 2, brassSpectrum(), 5);
+        constexpr int ramp = 480; // 10 ms attack
+        for (int i = 0; i < ramp; ++i)
+            tone[static_cast<size_t> (i)] *= static_cast<float> (i) / ramp;
+        input.insert (input.end(), tone.begin(), tone.end());
+
+        const auto r = shift (input, 7.0);
+        const auto lagMs = 1000.0 * (static_cast<double> (halfLevelTime (r.wet, silence)) - static_cast<double> (halfLevelTime (r.dry, silence))) / sr;
+        INFO ("note " << f << " Hz: harmony " << lagMs << " ms after your note");
+        CHECK (lagMs < 1.5);
+    }
+}
+
+TEST_CASE ("After a legato octave drop, the new harmony arrives quickly", "[psola][attack]")
+{
+    // C5 -> C4 without a gap: the tracker loses the note for ~15 ms while its window
+    // holds both. Without filling marks back, the harmony came 12 ms after the note.
+    std::vector<float> input;
+    double phase = 0.0;
+    for (int i = 0; i < length; ++i)
+    {
+        phase += (i < length / 2 ? 523.25 : 261.63) / sr;
+        double v = 0.0;
+        for (int k = 1; k <= 8; ++k)
+            v += std::sin (twoPi * k * phase) / k;
+        input.push_back (static_cast<float> (0.2 * v));
+    }
+
+    const auto r = shift (input, 7.0);
+    const auto arrival = [] (const std::vector<float>& y, double frequency)
+    {
+        const auto steadyLevel = bandLevel (y, length - 4000, frequency);
+        auto s = static_cast<size_t> (length / 2);
+        while (s < static_cast<size_t> (length - 4000) && bandLevel (y, s, frequency) < 0.5 * steadyLevel)
+            s += 8;
+        return static_cast<double> (s);
+    };
+    const auto lagMs = 1000.0 * (arrival (r.wet, 261.63 * 1.4983) - arrival (r.dry, 261.63)) / sr;
+    INFO ("harmony " << lagMs << " ms after your note");
+    CHECK (lagMs < 7.0);
+    CHECK (grainTiming (input, 7.0, 256, 0).first == 0);
+}
+
+TEST_CASE ("Breath noise before a note does not start the harmony early", "[psola][attack]")
+{
+    // Filling marks back stops where the audio stops repeating, so the noise before
+    // the note is never shifted.
+    constexpr int silence = 9600;
+    auto input = whiteNoise (silence, 0.02);
+    auto tone = harmonicTone (330.0, sr, length / 2, brassSpectrum(), 5);
+    for (int i = 0; i < 480; ++i)
+        tone[static_cast<size_t> (i)] *= static_cast<float> (i) / 480.0f;
+    input.insert (input.end(), tone.begin(), tone.end());
+
+    const auto r = shift (input, 7.0);
+    const std::vector<float> before (r.wet.begin(), r.wet.begin() + silence + r.latency - 96);
+    const auto noteLevel = rms (steady (r.wet));
+    INFO ("before the note: " << 20.0 * std::log10 (rms (before) / noteLevel + 1.0e-12) << " dB");
+    CHECK (rms (before) < 0.01 * noteLevel);
+}

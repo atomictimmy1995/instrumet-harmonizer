@@ -17,9 +17,10 @@ std::int64_t nextPowerOfTwo (std::int64_t n)
 }
 } // namespace
 
-void PitchMarker::prepare (int historySize, float newMaxPeriod)
+void PitchMarker::prepare (int historySize, float newMaxPeriod, int newMaxBackfill)
 {
     maxPeriod = newMaxPeriod;
+    maxBackfill = std::max (0, newMaxBackfill);
 
     const auto size = nextPowerOfTwo (historySize);
     history.assign (static_cast<size_t> (size), 0.0f);
@@ -82,6 +83,30 @@ void PitchMarker::update (const PitchResult& pitch) noexcept
             }
         }
 
+        // Fill in marks backwards while the audio still repeats at this period: the
+        // tracker recognises a note some time after it starts. Exact multiples of the
+        // period, like the marks going forward, so the spacing stays even.
+        const auto previousMark = markCount > 0 ? getMark (markCount - 1).position : -1.0e18;
+        const auto step = static_cast<std::int64_t> (std::lround (period));
+        const auto oldest = written - static_cast<std::int64_t> (history.size()) + 4;
+        double referenceRms = 0.0;
+        for (auto i = best - step; i < best; ++i)
+            referenceRms += static_cast<double> (sample (i)) * sample (i);
+        referenceRms = std::sqrt (referenceRms / static_cast<double> (std::max<std::int64_t> (1, step)));
+
+        int backfilled = 0;
+        for (int b = 1;; ++b)
+        {
+            const auto position = static_cast<double> (best) - b * static_cast<double> (period);
+            const auto m = static_cast<std::int64_t> (std::lround (position));
+            if (best - m > maxBackfill || m - 3 * step < oldest || position <= previousMark + 0.5 * period
+                || ! continuesNote (m, static_cast<int> (step), referenceRms))
+                break;
+            backfilled = b;
+        }
+        for (int b = backfilled; b >= 1; --b)
+            addMark (static_cast<double> (best) - b * static_cast<double> (period), pitch.period);
+
         lastMark = static_cast<double> (best);
         addMark (lastMark, pitch.period);
         voiced = true;
@@ -92,6 +117,27 @@ void PitchMarker::update (const PitchResult& pitch) noexcept
         lastMark += period;
         addMark (lastMark, pitch.period);
     }
+}
+
+bool PitchMarker::continuesNote (std::int64_t position, int period, double referenceRms) const noexcept
+{
+    // Normalised correlation of the period before `position` with the one after it.
+    double cross = 0.0, before = 0.0, after = 0.0;
+    for (int i = 0; i < period; ++i)
+    {
+        const double a = sample (position - period + i);
+        const double b = sample (position + i);
+        cross += a * b;
+        before += a * a;
+        after += b * b;
+    }
+    if (before <= 0.0 || after <= 0.0)
+        return false;
+
+    constexpr double minCorrelation = 0.7;
+    constexpr double minLevel = 0.063; // -24 dB: stop in the fade-in from silence
+    const auto rmsBefore = std::sqrt (before / period);
+    return cross / std::sqrt (before * after) >= minCorrelation && rmsBefore >= minLevel * referenceRms;
 }
 
 void PitchMarker::addMark (double position, float period) noexcept

@@ -87,6 +87,14 @@ Buttons (UI / MIDI CC / keyswitch) ─► active preset → interval per voice (
   instead of cut-off grains after tracking gaps, Humanize delays relative (0-15 ms).
   Lowest note setting: E3 19.3 ms, A3 14.2 ms, E4 9.4 ms (48 kHz). All off (0 key,
   MIDI learn, button).
+- [x] Faster note attacks: measured first. Attacks after silence were already within
+  ~0-3 ms of the delayed dry note (the latency covers detection), so the gain there is
+  small (233 Hz, 10 ms attack: +2.9 -> -1.1 ms). The real lag was at legato changes where
+  tracking drops out: C5 -> C4 went from +12 ms to +3.5 ms. Pitch marks are filled back
+  over the audio that still repeats at the new period (correlation >= 0.7, level within
+  -24 dB, up to the latency), and a voice starts on the earliest mark whose grain is
+  still to be played. Remaining: a sharp 2 ms attack on the lowest notes (~165 Hz) is
+  ~6 ms late, from the first grain's fade-in, not from detection.
 - [ ] Next: listening tests on real trumpet recordings (`ih_render`), then in a DAW with a
   live instrument and a footswitch.
 

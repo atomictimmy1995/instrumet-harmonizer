@@ -31,7 +31,7 @@ void PsolaEngine::prepare (double sampleRate, const PitchDetectorSettings& setti
                                            + static_cast<float> (PitchMarker::interpolationMargin))) + 1;
 
     const int history = std::max (8192, 2 * (latency + tracker.getWindowSize() + tracker.getHopSize()));
-    marker.prepare (history, maxPeriod);
+    marker.prepare (history, maxPeriod, latency);
 
     for (auto& v : voices)
         v.prepare (history);

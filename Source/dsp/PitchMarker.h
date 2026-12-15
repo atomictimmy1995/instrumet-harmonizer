@@ -27,14 +27,23 @@ public:
         float period = 0.0f;
     };
 
-    /** maxPeriod is the longest period (in samples) the tracker can report. */
-    void prepare (int historySize, float maxPeriod);
+    /** maxPeriod is the longest period (in samples) the tracker can report.
+        maxBackfill: how far back (samples) marks may be filled in when a note is first
+        recognised (see update()); the engine passes its latency, as audio older than
+        that has already been played. */
+    void prepare (int historySize, float maxPeriod, int maxBackfill = 0);
     void reset() noexcept;
 
     /** Appends input samples to the history. */
     void push (const float* input, int numSamples) noexcept;
 
-    /** Places marks using the newest pitch result. Call after each analysis. */
+    /** Places marks using the newest pitch result. Call after each analysis.
+
+        When a note is (re)recognised, the tracker has usually been hearing it for a
+        while already: its analysis window had to fill with the new note first. Marks
+        are then also filled in backwards, period by period, for as long as the audio
+        keeps repeating at that period (up to maxBackfill), so the harmonies can start
+        where the note started rather than where it was recognised. */
     void update (const PitchResult& pitch) noexcept;
 
     /** Number of samples pushed since reset(): the position just after the newest sample. */
@@ -61,6 +70,10 @@ public:
 
 private:
     void addMark (double position, float period) noexcept;
+    float sample (std::int64_t position) const noexcept { return history[static_cast<size_t> (position & historyMask)]; }
+    /** True if the period before `position` repeats the one after it and is not much
+        quieter than `referenceRms` (the newest period of the note). */
+    bool continuesNote (std::int64_t position, int period, double referenceRms) const noexcept;
 
     std::vector<float> history;
     std::int64_t historyMask = 0;
@@ -71,6 +84,7 @@ private:
     std::int64_t markCount = 0;
 
     float maxPeriod = 0.0f;
+    int maxBackfill = 0;
     double lastMark = 0.0;
     bool voiced = false;
 };

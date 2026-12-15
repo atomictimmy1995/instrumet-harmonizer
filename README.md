@@ -98,7 +98,11 @@ Built files are in `build/InstrumentHarmonizer_artefacts/Release/`:
 1. **Pitch tracking** (`Source/dsp/PitchDetector.cpp`, `PitchTracker.cpp`): finds the
    pitch of the incoming note every 32 samples (0.7 ms at 48 kHz).
 2. **Pitch marks** (`Source/dsp/PitchMarker.cpp`): marks one point per cycle of the
-   waveform.
+   waveform. The tracker only recognises a note once its analysis window holds it, so
+   when a note starts (or comes back after a dropout) marks are also filled in
+   backwards, cycle by cycle, for as long as the audio keeps repeating. The harmonies
+   then start with your note instead of when it was recognised; breath noise before
+   the note is not shifted.
 3. **PSOLA voices** (`Source/dsp/PsolaShifter.cpp`): each harmony voice copies short
    two-cycle slices of your sound around those marks and lays them closer together
    (higher note) or further apart (lower note). The slices themselves are unchanged,
@@ -143,6 +147,8 @@ cd build && ctest -C Release --output-on-failure
   silence handling, following note changes, and identical output for any host block size.
   The latency: for every Lowest note setting, steady notes across the range never leave
   a grain late, and legato jumps with wide vibrato never play a cut-off grain.
+  Note starts: after silence the harmony arrives within 1.5 ms of your (delayed) note,
+  after a legato octave drop within 7 ms, and breath noise before a note stays silent.
 - `ih_tests` also covers the harmony buttons, the per-voice mixing (fades, pan,
   humanize detune and delay) and the MIDI switching rules (footswitch presses, one
   trigger per target, Next/Previous wrapping).

@@ -45,8 +45,10 @@ void PsolaShifter::render (const PitchMarker& marker, std::int64_t readPosition,
     {
         if (! active)
         {
-            // Start on a mark far enough ahead that the whole grain is still to be played.
-            const auto k = marker.findFirstMarkAtOrAfter (static_cast<double> (planPosition) + marker.getMaxPeriod());
+            // Start on the earliest mark whose whole grain is still to be played.
+            auto k = marker.findFirstMarkAtOrAfter (static_cast<double> (planPosition));
+            while (k < count && std::ceil (marker.getMark (k).position - marker.getMark (k).period) < static_cast<double> (planPosition))
+                ++k;
             if (k >= count)
                 break;
             synthPos = marker.getMark (k).position;
