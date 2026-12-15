@@ -60,7 +60,8 @@ public:
     void resized() override;
 
     /** Keys 1-8 (top row or numpad) select a button, + and - step to the next or
-        previous one. Other keys, and keys with Cmd/Ctrl/Alt held, go to the host. */
+        previous one, 0 turns all harmonies off. Other keys, and keys with
+        Cmd/Ctrl/Alt held, go to the host. */
     bool keyPressed (const juce::KeyPress&) override;
 
     /** Pulls the latest tracking data and button state from the processor and
@@ -71,7 +72,9 @@ public:
     // For tests: the controls that edit the active button.
     juce::TextEditor& getNameEditor() noexcept { return nameEditor; }
     juce::ComboBox& getIntervalBox (int voice) noexcept { return intervalBoxes[static_cast<size_t> (voice)]; }
-    /** Target 0..7 = buttons 1-8, then ih::midiTargetNext and ih::midiTargetPrevious. */
+    juce::TextButton& getAllOffButton() noexcept { return allOffButton; }
+    juce::String getLatencyText() const { return latencyLabel.getText(); }
+    /** Target 0..7 = buttons 1-8, then ih::midiTargetNext, ih::midiTargetPrevious and ih::midiTargetOff. */
     MidiBindingRow& getMidiRow (int target) noexcept { return midiRows[static_cast<size_t> (target)]; }
 
 private:
@@ -88,6 +91,9 @@ private:
     juce::Slider drySlider, harmonySlider, humanizeSlider, sensitivitySlider;
     juce::Label dryLabel, harmonyLabel, humanizeLabel, sensitivityLabel;
     juce::ToggleButton liveToggle { "Live (no delay on your sound)" };
+    juce::TextButton allOffButton { "All off (0)" };
+    juce::Label lowestNoteLabel, latencyLabel;
+    juce::ComboBox lowestNoteBox;
 
     // Edit panel for the active button.
     juce::Label editTitle;
@@ -104,6 +110,7 @@ private:
     std::unique_ptr<SliderAttachment> dryAttachment, harmonyAttachment, humanizeAttachment, sensitivityAttachment;
     std::array<std::unique_ptr<SliderAttachment>, ih::voicesPerPreset> voiceLevelAttachments, voicePanAttachments;
     std::unique_ptr<ButtonAttachment> liveAttachment;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> lowestNoteAttachment;
 
     // Tuner and input meter (UI-thread copies of the processor's snapshot).
     InstrumentHarmonizerProcessor::TrackingSnapshot snapshot;

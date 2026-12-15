@@ -24,13 +24,27 @@ Formats: **VST3**, **AU** (macOS), and a **Standalone** app. Built with
   button is also a host parameter ("Harmony button"), so it can be automated.
 - **Your sound / Harmony**: levels of your own sound and of the harmony voices.
 - **Humanize**: makes each voice drift slightly in pitch (a few cents) and come in a
-  little late (9-24 ms), like separate players instead of perfect copies.
-- **Live** (on by default): you hear your own sound with no delay; the harmonies come
-  about 21 ms later. Turn it off when mixing: your sound is then delayed by the same
-  amount and the delay is reported to the DAW, so everything lines up exactly.
+  little apart (0-15 ms from each other), like separate players instead of perfect
+  copies. One voice always stays on time, so Humanize never adds to the overall delay.
+- **All off (0)**: turns every harmony off; your own sound keeps playing. The button
+  stays selected, and selecting any button (click, key, pad or program change) turns
+  the harmonies back on.
+- **Live** (on by default): you hear your own sound with no delay; the harmonies follow
+  it by the delay shown next to **Lowest note** (19.3 ms for E3 and up). Turn Live off
+  when mixing: your sound is then delayed by the same amount and the delay is reported
+  to the DAW, so everything lines up exactly.
+- **Lowest note** (concert pitch): the lowest note you will play. The harmonies have to
+  wait for about two and a half cycles of the lowest possible note, so a higher setting
+  makes them follow you sooner. Notes below the setting are not harmonized.
+
+  | Lowest note | Delay at 44.1-96 kHz | For |
+  |-------------|----------------------|-----|
+  | E3 and up (default) | about 19 ms | the whole trumpet range (concert E3 = written F#3) |
+  | A3 and up | about 14 ms | trumpet from written B3 up, higher voices |
+  | E4 and up | about 9.5 ms | high parts, lead lines, flute |
 - **Computer keyboard or numpad**: with the plugin window focused, keys **1-8** (top
-  row or numpad) select buttons 1-8, and **+** / **-** step to the next or previous
-  button. Other keys and shortcuts (Cmd/Ctrl/Alt) still go to your DAW. A DAW only sends
+  row or numpad) select buttons 1-8, **+** / **-** step to the next or previous
+  button, and **0** turns all harmonies off. Other keys and shortcuts (Cmd/Ctrl/Alt) still go to your DAW. A DAW only sends
   keys to a plugin whose window is in front; to use a numpad while working in the DAW,
   turn on its computer-keyboard-as-MIDI mode (Logic: Musical Typing; Ableton: Computer
   MIDI Keyboard) and **Learn** the keys as MIDI notes instead.
@@ -47,7 +61,7 @@ Formats: **VST3**, **AU** (macOS), and a **Standalone** app. Built with
   - Program changes 1-8 always select buttons 1-8.
   - The MIDI panel lists all eight buttons (in the same columns as the buttons above,
     the active one highlighted) plus **Next button** / **Previous button** (they wrap
-    around). **Learn** on any row assigns the next note or CC you send to it. A CC counts as a press when
+    around) and **All off**. **Learn** on any row assigns the next note or CC you send to it. A CC counts as a press when
     it goes to 64 or above, so a sustain pedal (CC 64) works as a footswitch, one step per
     press. A trigger can only do one thing: learning it somewhere else removes it from
     its old place. **×** removes a trigger.
@@ -82,7 +96,7 @@ Built files are in `build/InstrumentHarmonizer_artefacts/Release/`:
 ## How it works
 
 1. **Pitch tracking** (`Source/dsp/PitchDetector.cpp`, `PitchTracker.cpp`): finds the
-   pitch of the incoming note about every 5 ms.
+   pitch of the incoming note every 32 samples (0.7 ms at 48 kHz).
 2. **Pitch marks** (`Source/dsp/PitchMarker.cpp`): marks one point per cycle of the
    waveform.
 3. **PSOLA voices** (`Source/dsp/PsolaShifter.cpp`): each harmony voice copies short
@@ -90,7 +104,12 @@ Built files are in `build/InstrumentHarmonizer_artefacts/Release/`:
    (higher note) or further apart (lower note). The slices themselves are unchanged,
    so the instrument's tone is kept and only the pitch moves.
 4. **Engine** (`Source/dsp/PsolaEngine.cpp`): runs the above together for up to four
-   voices. Total delay is about 21 ms at 48 kHz.
+   voices. The delay is (3 - 0.4) cycles of the lowest note plus two analysis steps:
+   a grain needs a full cycle of audio after its pitch mark, marks are a cycle apart,
+   and each grain must be in place a cycle before it is heard; a grain may use the
+   newest mark when the next one could not be nearer, which saves 0.4 of a cycle.
+   If tracking drops out (usually at a note change) the voice skips ahead rather than
+   play a grain whose start has already gone by, which would click.
 
 ![Spectrogram: original, major triad, octave below](docs/images/step3-spectrogram.png)
 
@@ -122,6 +141,8 @@ cd build && ctest -C Release --output-on-failure
   The pitch shifter: output pitch within 10 cents for shifts from an octave down to an
   octave up, tone (spectral brightness) kept within 20%, level within 3 dB, no clicks,
   silence handling, following note changes, and identical output for any host block size.
+  The latency: for every Lowest note setting, steady notes across the range never leave
+  a grain late, and legato jumps with wide vibrato never play a cut-off grain.
 - `ih_tests` also covers the harmony buttons, the per-voice mixing (fades, pan,
   humanize detune and delay) and the MIDI switching rules (footswitch presses, one
   trigger per target, Next/Previous wrapping).
@@ -129,8 +150,10 @@ cd build && ctest -C Release --output-on-failure
   harmonies (measured in the spectrum), panning, click-free switching while playing,
   Live and aligned modes (including the latency reported to the host), silence,
   settings, edited and renamed buttons and MIDI assignments surviving save/reload, the
-  tuner, MIDI switching and MIDI learn, the Sensitivity control, and the editor's
-  button-editing controls, MIDI rows and number-key switching.
+  tuner, MIDI switching and MIDI learn, the Sensitivity control, All off (keys, MIDI,
+  button, saved state), the Lowest note setting (shorter delay, still tracks, reported
+  to the host), and the editor's button-editing controls, MIDI rows and number-key
+  switching.
   On Linux without a screen, run it with `xvfb-run -a`. Set `IH_SNAPSHOT_DIR` to a
   folder to save a screenshot of the plugin window there.
 

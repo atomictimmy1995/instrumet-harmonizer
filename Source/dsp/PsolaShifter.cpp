@@ -29,8 +29,11 @@ void PsolaShifter::setRatio (float newRatio) noexcept
     ratio = std::clamp (newRatio, 0.25f, 4.0f);
 }
 
-void PsolaShifter::render (const PitchMarker& marker, std::int64_t readPosition, float* output, int numSamples) noexcept
+void PsolaShifter::render (const PitchMarker& marker, std::int64_t readPosition, std::int64_t planPosition,
+                           float* output, int numSamples) noexcept
 {
+    planPosition = std::max (planPosition, readPosition);
+
     const auto count = marker.getMarkCount();
     const auto first = marker.getFirstMarkIndex();
 
@@ -43,27 +46,50 @@ void PsolaShifter::render (const PitchMarker& marker, std::int64_t readPosition,
         if (! active)
         {
             // Start on a mark far enough ahead that the whole grain is still to be played.
-            const auto k = marker.findFirstMarkAtOrAfter (static_cast<double> (readPosition) + marker.getMaxPeriod());
+            const auto k = marker.findFirstMarkAtOrAfter (static_cast<double> (planPosition) + marker.getMaxPeriod());
             if (k >= count)
                 break;
             synthPos = marker.getMark (k).position;
             active = true;
         }
 
-        // Wait until there is a mark at or after the synthesis position, so the nearest one is final.
+        // Use the mark nearest the synthesis position. It is final once there is a mark
+        // after the position, or once the position is close enough to the newest mark
+        // that the next one (about a period later) cannot be nearer.
         const auto k = marker.findFirstMarkAtOrAfter (synthPos);
+        std::int64_t chosen = k;
         if (k >= count)
-            break;
-
-        auto chosen = k;
-        if (k - 1 >= first && synthPos - marker.getMark (k - 1).position < marker.getMark (k).position - synthPos)
+        {
+            if (count == 0 || count - 1 < first)
+                break;
+            const auto& newest = marker.getMark (count - 1);
+            if (synthPos > newest.position + markLookahead * newest.period)
+                break; // wait for the next mark
+            chosen = count - 1;
+        }
+        else if (k - 1 >= first && synthPos - marker.getMark (k - 1).position < marker.getMark (k).position - synthPos)
+        {
             chosen = k - 1;
+        }
 
         const auto& mark = marker.getMark (chosen);
         if (std::abs (mark.position - synthPos) > mark.period)
         {
             // A gap in the marks (the pitch dropped out). Pick up again at the next mark.
+            if (k >= count)
+                break;
             synthPos = marker.getMark (k).position;
+            continue;
+        }
+
+        if (std::ceil (synthPos - static_cast<double> (mark.period)) < static_cast<double> (planPosition))
+        {
+            // The start of this grain has already been played: the shifter stalled
+            // (usually while the pitch tracker lost the note during a note change).
+            // A grain with its start cut off would click, so skip ahead to the first
+            // grain that can still be played whole.
+            synthPos = static_cast<double> (planPosition) + static_cast<double> (mark.period);
+            ++catchUps;
             continue;
         }
 
@@ -87,7 +113,9 @@ void PsolaShifter::addGrain (const PitchMarker& marker, double markPosition, dou
         return;
 
     // Never write into samples that have already been played.
-    const auto start = std::max (static_cast<std::int64_t> (std::ceil (synthPosition - period)), readPosition);
+    const auto wantedStart = static_cast<std::int64_t> (std::ceil (synthPosition - period));
+    const auto start = std::max (wantedStart, readPosition);
+    lateSamples += start - wantedStart;
     const auto end   = static_cast<std::int64_t> (std::floor (synthPosition + period));
     const double phaseStep = 3.14159265358979323846 / period;
 

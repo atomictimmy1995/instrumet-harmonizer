@@ -54,6 +54,8 @@ InstrumentHarmonizerProcessor::InstrumentHarmonizerProcessor()
     humanizeParam = state.getRawParameterValue (ParamIDs::humanize);
     liveParam     = state.getRawParameterValue (ParamIDs::live);
     sensitivityParam = state.getRawParameterValue (ParamIDs::sensitivity);
+    harmonyOnParam   = state.getRawParameterValue (ParamIDs::harmonyOn);
+    lowestNoteParam  = state.getRawParameterValue (ParamIDs::lowestNote);
     for (int v = 0; v < ih::voicesPerPreset; ++v)
     {
         voiceLevelParams[static_cast<size_t> (v)] = state.getRawParameterValue (ParamIDs::voiceLevel (v));
@@ -66,11 +68,13 @@ InstrumentHarmonizerProcessor::InstrumentHarmonizerProcessor()
     loadMidiFromState();
 
     state.addParameterListener (ParamIDs::live, this);
+    state.addParameterListener (ParamIDs::lowestNote, this);
 }
 
 InstrumentHarmonizerProcessor::~InstrumentHarmonizerProcessor()
 {
     state.removeParameterListener (ParamIDs::live, this);
+    state.removeParameterListener (ParamIDs::lowestNote, this);
     cancelPendingUpdate();
 }
 
@@ -92,6 +96,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout InstrumentHarmonizerProcesso
     layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { ParamIDs::live, 1 }, "Live (no dry delay)", true));
     layout.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { ParamIDs::sensitivity, 1 }, "Tracking sensitivity",
                                                              juce::NormalisableRange<float> (0.0f, 1.0f), 0.5f, percent()));
+    layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { ParamIDs::harmonyOn, 1 }, "Harmony on", true));
+    // Changing the range rebuilds the engine, so it is a setting, not something to automate.
+    layout.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { ParamIDs::lowestNote, 1 }, "Lowest note",
+                                                              getLowestNoteChoices(), 0,
+                                                              juce::AudioParameterChoiceAttributes().withAutomatable (false)));
 
     for (int v = 0; v < ih::voicesPerPreset; ++v)
     {
@@ -151,6 +160,42 @@ void InstrumentHarmonizerProcessor::setActivePreset (int index)
 {
     if (auto* param = state.getParameter (ParamIDs::preset))
         param->setValueNotifyingHost (param->convertTo0to1 (static_cast<float> (juce::jlimit (0, ih::numPresets - 1, index))));
+    setHarmonyOn (true);
+}
+
+bool InstrumentHarmonizerProcessor::isHarmonyOn() const noexcept
+{
+    return harmonyOnParam->load() >= 0.5f;
+}
+
+void InstrumentHarmonizerProcessor::setHarmonyOn (bool on)
+{
+    if (isHarmonyOn() == on)
+        return;
+    if (auto* param = state.getParameter (ParamIDs::harmonyOn))
+        param->setValueNotifyingHost (on ? 1.0f : 0.0f);
+}
+
+juce::StringArray InstrumentHarmonizerProcessor::getLowestNoteChoices()
+{
+    return { "E3 and up", "A3 and up", "E4 and up" };
+}
+
+float InstrumentHarmonizerProcessor::minFrequencyForLowestNote (int choice) noexcept
+{
+    // A little below the named note (the tracker accepts 3% below this), so the
+    // named note itself is always tracked. Concert pitch: E3 = 164.8 Hz.
+    switch (choice)
+    {
+        case 1:  return 210.0f;  // A3 = 220 Hz
+        case 2:  return 310.0f;  // E4 = 329.6 Hz
+        default: return 150.0f;  // E3 = 164.8 Hz: the whole trumpet range
+    }
+}
+
+int InstrumentHarmonizerProcessor::getLowestNoteChoice() const noexcept
+{
+    return juce::jlimit (0, getLowestNoteChoices().size() - 1, static_cast<int> (lowestNoteParam->load()));
 }
 
 juce::String InstrumentHarmonizerProcessor::getPresetName (int preset) const
@@ -263,7 +308,7 @@ void InstrumentHarmonizerProcessor::handleMidi (const juce::MidiBuffer& midi) no
 
         if (message.isProgramChange())
         {
-            const auto program = message.getProgramChangeNumber();
+            const auto program = message.getProgramChangeNumber(); // 0-based: "program 1" is 0
             if (program < ih::numPresets)
                 setActivePreset (program);
             continue;
@@ -292,7 +337,10 @@ void InstrumentHarmonizerProcessor::handleMidi (const juce::MidiBuffer& midi) no
         {
             if (midiBindings[static_cast<size_t> (t)].load (std::memory_order_relaxed) == binding)
             {
-                setActivePreset (ih::presetForTarget (t, getActivePreset()));
+                if (t == ih::midiTargetOff)
+                    setHarmonyOn (false);
+                else
+                    setActivePreset (ih::presetForTarget (t, getActivePreset()));
                 break;
             }
         }
@@ -314,12 +362,21 @@ int InstrumentHarmonizerProcessor::reportedLatency() const noexcept
 
 void InstrumentHarmonizerProcessor::parameterChanged (const juce::String& parameterID, float)
 {
-    if (parameterID == ParamIDs::live)
+    if (parameterID == ParamIDs::live || parameterID == ParamIDs::lowestNote)
         triggerAsyncUpdate();
 }
 
 void InstrumentHarmonizerProcessor::handleAsyncUpdate()
 {
+    // A new Lowest note needs the engine rebuilt (new buffer sizes and latency).
+    // Do it here, with audio processing paused, rather than on the audio thread.
+    if (preparedLowestNote >= 0 && preparedLowestNote != getLowestNoteChoice() && getSampleRate() > 0.0)
+    {
+        suspendProcessing (true);
+        prepareToPlay (getSampleRate(), getBlockSize());
+        suspendProcessing (false);
+    }
+
     setLatencySamples (reportedLatency());
 
     const auto target = learnedTarget.exchange (-1);
@@ -329,7 +386,10 @@ void InstrumentHarmonizerProcessor::handleAsyncUpdate()
 
 void InstrumentHarmonizerProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
-    engine.prepare (sampleRate);
+    ih::PitchDetectorSettings settings;
+    settings.minFrequency = minFrequencyForLowestNote (getLowestNoteChoice());
+    engine.prepare (sampleRate, settings);
+    preparedLowestNote = getLowestNoteChoice();
     for (int v = 0; v < ih::voicesPerPreset; ++v)
     {
         auto& voice = voices[static_cast<size_t> (v)];
@@ -391,12 +451,14 @@ void InstrumentHarmonizerProcessor::processBlock (juce::AudioBuffer<float>& buff
 
     // Apply the current settings to the voices (they smooth every change themselves).
     const auto preset = getActivePreset();
+    const auto harmonyOn = isHarmonyOn();
     const auto harmony = harmonyParam->load();
     const auto humanize = humanizeParam->load();
     for (int v = 0; v < ih::voicesPerPreset; ++v)
     {
         auto& voice = voices[static_cast<size_t> (v)];
-        voice.setInterval (presetIntervals[static_cast<size_t> (preset * ih::voicesPerPreset + v)].load (std::memory_order_relaxed));
+        voice.setInterval (harmonyOn ? presetIntervals[static_cast<size_t> (preset * ih::voicesPerPreset + v)].load (std::memory_order_relaxed)
+                                     : ih::intervalOff); // fades out over 20 ms
         voice.setLevel (harmony * voiceLevelParams[static_cast<size_t> (v)]->load());
         voice.setPan (voicePanParams[static_cast<size_t> (v)]->load());
         voice.setHumanize (humanize);

@@ -18,6 +18,8 @@ namespace ParamIDs
     inline constexpr auto humanize = "humanize";
     inline constexpr auto live     = "live";
     inline constexpr auto sensitivity = "sensitivity";
+    inline constexpr auto harmonyOn = "harmonyOn";
+    inline constexpr auto lowestNote = "lowestNote";
 
     /** "voice1Level" .. "voice4Level", "voice1Pan" .. "voice4Pan". */
     juce::String voiceLevel (int voice);
@@ -63,8 +65,15 @@ public:
     //==============================================================================
     // Harmony buttons. Call these from the message thread.
 
+    /** The selected button. It stays selected while harmonies are off. */
     int getActivePreset() const noexcept;
+    /** Selects a button and turns harmonies on. */
     void setActivePreset (int index);
+
+    /** All off: no harmony voices (your own sound still plays). Selecting a button
+        turns them back on. */
+    bool isHarmonyOn() const noexcept;
+    void setHarmonyOn (bool on);
 
     juce::String getPresetName (int preset) const;
     void setPresetName (int preset, const juce::String& name);
@@ -98,6 +107,12 @@ public:
     /** Delay of the harmonies (and of the dry signal when Live is off), in samples. */
     int getEngineLatencySamples() const noexcept { return engine.getLatencySamples(); }
 
+    /** Choices of the Lowest note setting, and the lowest pitch (Hz) each one tracks.
+        A higher lowest note gives a shorter delay, because the engine has to wait for
+        about 2.6 periods of the lowest note it may hear. */
+    static juce::StringArray getLowestNoteChoices();
+    static float minFrequencyForLowestNote (int choice) noexcept;
+
     //==============================================================================
     /** Latest analysis, safe to read from the UI thread. */
     struct TrackingSnapshot
@@ -120,6 +135,7 @@ private:
     void ensureMidiTree();
     void loadMidiFromState();
     void handleMidi (const juce::MidiBuffer& midi) noexcept;
+    int getLowestNoteChoice() const noexcept;
     int reportedLatency() const noexcept;
 
     juce::AudioProcessorValueTreeState state;
@@ -131,6 +147,9 @@ private:
     std::atomic<float>* humanizeParam = nullptr;
     std::atomic<float>* liveParam = nullptr;
     std::atomic<float>* sensitivityParam = nullptr;
+    std::atomic<float>* harmonyOnParam = nullptr;
+    std::atomic<float>* lowestNoteParam = nullptr;
+    int preparedLowestNote = -1; // the Lowest note choice the engine was prepared for
     std::array<std::atomic<float>*, ih::voicesPerPreset> voiceLevelParams {};
     std::array<std::atomic<float>*, ih::voicesPerPreset> voicePanParams {};
 

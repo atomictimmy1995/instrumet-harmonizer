@@ -8,14 +8,27 @@ namespace ih
 
 void PsolaEngine::prepare (double sampleRate, const PitchDetectorSettings& settings)
 {
-    tracker.prepare (sampleRate, settings);
+    // The latency includes two hops (see below), so analyse often: every 32 samples
+    // at 48 kHz (0.7 ms). That costs a few percent of one CPU core, against 1.3 ms
+    // less delay than a 64-sample hop.
+    PitchDetector sizing;
+    sizing.prepare (sampleRate, settings);
+    tracker.prepare (sampleRate, settings, std::max (16, sizing.getWindowSize() / 32));
 
     // The tracker accepts pitches down to 3% below minFrequency.
     const auto maxPeriod = static_cast<float> (sampleRate / (settings.minFrequency * 0.97));
 
-    // Marks lag the input by up to one period plus one hop, and a grain reaches one
-    // period before its mark, so three periods (plus interpolation margin) is enough.
-    latency = static_cast<int> (std::ceil (3.0f * maxPeriod)) + 4;
+    // How far behind the input the output must run, for a period P:
+    // - a mark needs one period of audio after it, and marks are a period apart, so the
+    //   newest mark can be up to 2P (+ interpolation margin) behind the newest sample;
+    // - marks are only updated once per hop, so they can be up to a hop older still;
+    // - grains placed at one analysis must be ready for the whole hop until the next;
+    // - a grain may be placed up to PsolaShifter::markLookahead x P past the newest mark;
+    // - a grain starts one period before its centre, and must be in place by then.
+    // Total: (3 - markLookahead) P + 2 hops + margin, for the longest period.
+    const auto periods = 3.0f - PsolaShifter::markLookahead;
+    latency = static_cast<int> (std::ceil (periods * maxPeriod + 2.0f * static_cast<float> (tracker.getHopSize())
+                                           + static_cast<float> (PitchMarker::interpolationMargin))) + 1;
 
     const int history = std::max (8192, 2 * (latency + tracker.getWindowSize() + tracker.getHopSize()));
     marker.prepare (history, maxPeriod);
@@ -59,8 +72,13 @@ void PsolaEngine::process (const float* in, int numSamples, float* const* voiceO
 
         const auto readPos = marker.getWritten() - len - latency;
 
+        // The marks change only at analyses, which fall on fixed sample positions. The
+        // furthest the output can get before the next one is a hop past the last one.
+        const auto lastAnalysis = marker.getWritten() - (tracker.getHopSize() - tracker.samplesUntilNextAnalysis());
+        const auto planPos = lastAnalysis + tracker.getHopSize() - latency;
+
         for (int v = 0; v < numVoices; ++v)
-            voices[static_cast<size_t> (v)].render (marker, readPos, voiceOutputs[v] + pos, len);
+            voices[static_cast<size_t> (v)].render (marker, readPos, planPos, voiceOutputs[v] + pos, len);
 
         if (dryOutput != nullptr)
             for (int i = 0; i < len; ++i)

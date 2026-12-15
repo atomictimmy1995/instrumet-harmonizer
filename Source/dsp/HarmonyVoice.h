@@ -24,7 +24,7 @@ public:
 
     /** 0 to 1: how far the voice drifts from a perfect copy, like a separate
         player. Sets a fixed detune (up to about 8 cents), a slow pitch drift (up
-        to 3 cents) and a delay (up to about 25 ms), all different for each voice. */
+        to 3 cents) and a delay (0 to 15 ms), all different for each voice. */
     void setHumanize (float amount) noexcept;
 
     /** The pitch ratio for the shifter for the next numSamples. Call once per block. */

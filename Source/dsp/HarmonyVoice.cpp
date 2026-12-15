@@ -14,7 +14,10 @@ constexpr double twoPi = 6.283185307179586476925286766559;
 // Different values for each voice, so humanized voices don't move together.
 constexpr float detuneCents[] = { 6.0f, -5.0f, 4.0f, -7.0f };
 constexpr double driftHz[]    = { 0.13, 0.17, 0.11, 0.19 };
-constexpr float delayMs[]     = { 14.0f, 24.0f, 9.0f, 19.0f };
+// Voices come in up to 15 ms apart, like separate players. One voice is never
+// delayed: the harmonies already trail your own sound by the engine's latency, so
+// a delay common to all voices would only make them later.
+constexpr float delayMs[]     = { 5.0f, 15.0f, 0.0f, 10.0f };
 constexpr float driftCents = 3.0f;
 } // namespace
 

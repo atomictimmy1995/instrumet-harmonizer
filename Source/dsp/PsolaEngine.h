@@ -31,6 +31,7 @@ public:
     int getLatencySamples() const noexcept { return latency; }
     const PitchResult& getLatestPitch() const noexcept { return tracker.getLatest(); }
     PitchTracker& getTracker() noexcept { return tracker; }
+    PsolaShifter& getVoice (int voice) noexcept { return voices[static_cast<size_t> (voice)]; }
 
 private:
     PitchTracker tracker;

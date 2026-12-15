@@ -80,6 +80,13 @@ Buttons (UI / MIDI CC / keyswitch) ─► active preset → interval per voice (
   notes 36-43 and program changes 1-8 select buttons, MIDI learn for each button plus
   Next/Previous, CC presses on the rising edge (footswitch friendly). Bindings and names
   are saved in the plugin state. Logic in `Source/dsp/MidiMap.*`.
+- [x] Lower latency: found that the old 20.7 ms (3 periods + 4) was too short for
+  notes below about G3 (grains were cut off and output depended on the host block
+  size). Now: correct worst-case bound (2.6 periods + 2 hops), 32-sample analysis hop,
+  0.4-period mark lookahead, block-size-independent shifter decisions, skip-ahead
+  instead of cut-off grains after tracking gaps, Humanize delays relative (0-15 ms).
+  Lowest note setting: E3 19.3 ms, A3 14.2 ms, E4 9.4 ms (48 kHz). All off (0 key,
+  MIDI learn, button).
 - [ ] Next: listening tests on real trumpet recordings (`ih_render`), then in a DAW with a
   live instrument and a footswitch.
 

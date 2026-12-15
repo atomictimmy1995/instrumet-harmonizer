@@ -8,11 +8,12 @@
 namespace ih
 {
 
-/** What a MIDI binding can do: select button 0..numPresets-1, or step to the next or
-    previous button (wrapping around). */
+/** What a MIDI binding can do: select button 0..numPresets-1, step to the next or
+    previous button (wrapping around), or turn all harmonies off. */
 constexpr int midiTargetNext = numPresets;
 constexpr int midiTargetPrevious = numPresets + 1;
-constexpr int numMidiTargets = numPresets + 2;
+constexpr int midiTargetOff = numPresets + 2;
+constexpr int numMidiTargets = numPresets + 3;
 
 /** A binding is one MIDI trigger, stored as an int:
     bindingNone, a note-on (0..127), or a controller press (128 + CC number). */
@@ -23,7 +24,7 @@ constexpr int ccBinding (int controller) noexcept { return 128 + controller; }
 using MidiBindings = std::array<int, numMidiTargets>;
 
 /** Buttons 1-8 on notes 36-43 (C2 to G2: the first pad bank on most pad controllers).
-    Next and Previous are unset. */
+    Next, Previous and All off are unset. */
 MidiBindings defaultMidiBindings();
 
 /** Returns the binding if it is a valid note or CC, otherwise bindingNone. */
@@ -39,7 +40,8 @@ int findTarget (const MidiBindings& bindings, int binding) noexcept;
     does two things. */
 void assignBinding (MidiBindings& bindings, int target, int binding) noexcept;
 
-/** The button selected when target fires while `current` is active. */
+/** The button selected when target fires while `current` is active (for All off,
+    `current`: the button stays selected, ready to come back). */
 int presetForTarget (int target, int current) noexcept;
 
 /** Turns incoming MIDI into bindings. A controller counts as pressed when its value

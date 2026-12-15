@@ -10,6 +10,8 @@
 
 #include <cmath>
 #include <complex>
+#include <cstdint>
+#include <utility>
 #include <vector>
 
 using namespace testsignals;
@@ -249,4 +251,92 @@ TEST_CASE ("Output does not depend on the host block size", "[psola]")
         REQUIRE (r.wet == reference.wet);
         REQUIRE (r.dry == reference.dry);
     }
+}
+
+namespace
+{
+/** Runs input through an engine; returns (late grain samples, catch-ups) counted
+    after `settleFrom` samples. */
+std::pair<std::int64_t, std::int64_t> grainTiming (const std::vector<float>& input, double semitones, int blockSize,
+                                                   size_t settleFrom, float minFrequency = 150.0f)
+{
+    ih::PitchDetectorSettings settings;
+    settings.minFrequency = minFrequency;
+    ih::PsolaEngine engine;
+    engine.prepare (sr, settings);
+    engine.setVoiceRatio (0, static_cast<float> (std::pow (2.0, semitones / 12.0)));
+
+    std::vector<float> out (input.size());
+    bool cleared = false;
+    for (size_t pos = 0; pos < input.size(); pos += static_cast<size_t> (blockSize))
+    {
+        if (! cleared && pos >= settleFrom)
+        {
+            engine.getVoice (0).clearStats();
+            cleared = true;
+        }
+        const auto n = static_cast<int> (std::min (static_cast<size_t> (blockSize), input.size() - pos));
+        float* outs[] = { out.data() + pos };
+        engine.process (input.data() + pos, n, outs, 1, nullptr);
+    }
+    return { engine.getVoice (0).getLateSamples(), engine.getVoice (0).getCatchUps() };
+}
+} // namespace
+
+TEST_CASE ("The latency is long enough for every grain, down to the lowest note", "[psola][latency]")
+{
+    // On a steady note the shifter must never fall behind the output. This used to
+    // fail below about G3, where grains were cut short and the output depended on the
+    // host block size.
+    for (float minFrequency : { 150.0f, 210.0f, 310.0f })
+        for (double f = minFrequency; f < 1100.0; f *= std::pow (2.0, 2.0 / 12.0))
+        {
+            const auto input = harmonicTone (f, sr, length / 2, brassSpectrum());
+            for (double semitones : { -12.0, -5.0, 0.0, 4.0, 7.0, 12.0 })
+                for (int blockSize : { 1, 64, 1000 })
+                {
+                    const auto [late, catchUps] = grainTiming (input, semitones, blockSize, length / 8, minFrequency);
+                    INFO ("lowest " << minFrequency << " Hz, note " << f << " Hz, shift " << semitones << ", block " << blockSize);
+                    REQUIRE (late == 0);
+                    REQUIRE (catchUps == 0);
+                }
+        }
+}
+
+TEST_CASE ("Output does not depend on the host block size, even on the lowest note", "[psola][latency]")
+{
+    const auto input = harmonicTone (151.0, sr, length / 2, brassSpectrum());
+    const auto reference = shift (input, 7.0, 256);
+    for (int blockSize : { 1, 37, 1024 })
+    {
+        INFO ("block size " << blockSize);
+        REQUIRE (shift (input, 7.0, blockSize).wet == reference.wet);
+    }
+}
+
+TEST_CASE ("Legato jumps and wide vibrato never play a cut-off grain", "[psola][latency]")
+{
+    // Big jumps in the low register, played legato with +-50 cent vibrato: the pitch
+    // tracker briefly loses the note at each change. The shifter skips ahead then,
+    // rather than playing grains whose start has already gone by (which clicks).
+    const int notes[] = { 52, 64, 52, 59, 71, 55, 52, 67, 53, 76, 52 };
+    std::vector<float> input;
+    double phase = 0.0;
+    for (int midi : notes)
+        for (int i = 0; i < static_cast<int> (0.3 * sr); ++i)
+        {
+            const double t = i / sr;
+            phase += 440.0 * std::pow (2.0, (midi - 69 + 0.5 * std::sin (twoPi * 6.0 * t)) / 12.0) / sr;
+            double v = 0.0;
+            for (int k = 1; k <= 10; ++k)
+                v += std::sin (twoPi * k * phase) / k;
+            input.push_back (static_cast<float> (0.2 * v));
+        }
+
+    for (double semitones : { -12.0, 0.0, 4.0, 12.0 })
+        for (int blockSize : { 1, 128, 1024 })
+        {
+            INFO ("shift " << semitones << ", block " << blockSize);
+            CHECK (grainTiming (input, semitones, blockSize, 0).first == 0);
+        }
 }

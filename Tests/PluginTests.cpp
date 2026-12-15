@@ -578,10 +578,143 @@ TEST_CASE ("Number keys and the numpad select buttons", "[plugin][editor]")
 
     // Keys the plugin does not use, and shortcuts, are left to the host.
     CHECK_FALSE (press ('9', '9'));
-    CHECK_FALSE (press (juce::KeyPress::numberPad0, '0'));
     CHECK_FALSE (press (juce::KeyPress::spaceKey, ' '));
     CHECK_FALSE (press ('2', '2', juce::ModifierKeys::commandModifier));
+    CHECK_FALSE (press ('0', '0', juce::ModifierKeys::commandModifier));
     CHECK (proc->getActivePreset() == octaveDown);
+    CHECK (proc->isHarmonyOn());
+
+    // 0 (numpad or top row) turns everything off; the button stays selected.
+    CHECK (press (juce::KeyPress::numberPad0, '0'));
+    CHECK_FALSE (proc->isHarmonyOn());
+    CHECK (proc->getActivePreset() == octaveDown);
+    CHECK (press ('0', '0')); // pressing it again keeps them off
+    CHECK_FALSE (proc->isHarmonyOn());
+
+    // Any button, or stepping, turns them back on.
+    CHECK (press (juce::KeyPress::numberPad2, '2'));
+    CHECK (proc->isHarmonyOn());
+    CHECK (proc->getActivePreset() == thirdUp);
+    CHECK (press ('0', '0'));
+    CHECK (press (juce::KeyPress::numberPadAdd, '+'));
+    CHECK (proc->isHarmonyOn());
+    CHECK (proc->getActivePreset() == fifthUp);
 
     proc->editorBeingDeleted (editor.get());
+}
+
+TEST_CASE ("All off silences the harmonies and keeps your sound", "[plugin]")
+{
+    auto proc = makeProcessor ([] (auto& p)
+    {
+        p.setActivePreset (majorTriad);
+        setParam (p, ParamIDs::humanize, 0.0f);
+    });
+
+    const double f = 349.23; // F4: harmonies at A4 (440) and C5 (523.25)
+    const auto input = harmonicTone (f, sampleRate, 96000, brassSpectrum());
+    const auto output = runThrough (*proc, input, [&] (int pos)
+    {
+        if (pos == 48128) proc->setHarmonyOn (false); // a block boundary (256-sample blocks)
+    });
+
+    // Harmonies before, none after (the fade takes 20 ms).
+    CHECK (dbAt (output, 0, 24000, 16384, 440.0) > dbAt (output, 0, 24000, 16384, f) - 12.0);
+    CHECK (dbAt (output, 0, 72000, 16384, 440.0) < dbAt (output, 0, 72000, 16384, f) - 40.0);
+    CHECK (dbAt (output, 0, 72000, 16384, 523.25) < dbAt (output, 0, 72000, 16384, f) - 40.0);
+
+    // Your sound is untouched (Live mode: bit-exact after the harmonies have faded).
+    for (int i = 50128; i < 96000; ++i)
+        REQUIRE (std::abs (output.getSample (0, i) - input[static_cast<size_t> (i)]) < 1.0e-6f);
+
+    // Selecting a button brings them back.
+    proc->setActivePreset (thirdUp);
+    CHECK (proc->isHarmonyOn());
+}
+
+TEST_CASE ("All off from MIDI: learnable, and saved with the plugin", "[plugin][midi]")
+{
+    auto proc = makeProcessor ([] (auto& p) { p.setActivePreset (power); });
+    CHECK (proc->getMidiBinding (ih::midiTargetOff) == ih::bindingNone);
+
+    proc->startMidiLearn (ih::midiTargetOff);
+    sendMidi (*proc, { juce::MidiMessage::noteOn (1, 44, 1.0f) }); // the ninth pad
+    proc->applyPendingChanges();
+    CHECK (proc->getMidiBinding (ih::midiTargetOff) == ih::noteBinding (44));
+    CHECK (proc->isHarmonyOn()); // the learning press itself does nothing
+
+    sendMidi (*proc, { juce::MidiMessage::noteOn (1, 44, 1.0f) });
+    CHECK_FALSE (proc->isHarmonyOn());
+    CHECK (proc->getActivePreset() == power);
+
+    juce::MemoryBlock saved;
+    proc->getStateInformation (saved);
+    InstrumentHarmonizerProcessor reloaded;
+    reloaded.setStateInformation (saved.getData(), static_cast<int> (saved.getSize()));
+    CHECK_FALSE (reloaded.isHarmonyOn());
+    CHECK (reloaded.getMidiBinding (ih::midiTargetOff) == ih::noteBinding (44));
+
+    sendMidi (*proc, { juce::MidiMessage::noteOn (1, 37, 1.0f) }); // pad 2
+    CHECK (proc->isHarmonyOn());
+    CHECK (proc->getActivePreset() == thirdUp);
+
+    sendMidi (*proc, { juce::MidiMessage::noteOn (1, 44, 1.0f) });
+    sendMidi (*proc, { juce::MidiMessage::programChange (1, 0) });
+    CHECK (proc->isHarmonyOn());
+    CHECK (proc->getActivePreset() == doubler);
+}
+
+TEST_CASE ("Editor: the All off button and the lit buttons", "[plugin][editor]")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+
+    auto proc = makeProcessor ([] (auto& p) { p.setActivePreset (fourths); });
+    std::unique_ptr<juce::AudioProcessorEditor> editor (proc->createEditorIfNeeded());
+    auto* ours = dynamic_cast<InstrumentHarmonizerEditor*> (editor.get());
+    REQUIRE (ours != nullptr);
+
+    CHECK_FALSE (ours->getAllOffButton().getToggleState());
+    ours->getAllOffButton().onClick(); // what a click runs
+    CHECK_FALSE (proc->isHarmonyOn());
+    ours->updateTracking();
+    CHECK (ours->getAllOffButton().getToggleState());
+    CHECK (ours->getMidiRow (ih::midiTargetOff).isVisible());
+    CHECK_FALSE (ours->getMidiRow (ih::midiTargetOff).getBounds().isEmpty());
+
+    proc->editorBeingDeleted (editor.get());
+}
+
+TEST_CASE ("Lowest note: a higher setting gives a shorter delay and still tracks", "[plugin][latency]")
+{
+    auto proc = makeProcessor ([] (auto& p) { setParam (p, ParamIDs::live, 0.0f); });
+    const auto e3 = proc->getEngineLatencySamples();
+    CHECK (proc->getLatencySamples() == e3);
+    CHECK (1000.0 * e3 / sampleRate < 20.0);
+
+    int previous = e3;
+    for (int choice : { 1, 2 })
+    {
+        setParam (*proc, ParamIDs::lowestNote, static_cast<float> (choice));
+        proc->applyPendingChanges(); // rebuilds the engine, as the message thread would
+        const auto latency = proc->getEngineLatencySamples();
+        INFO ("choice " << choice << ": " << 1000.0 * latency / sampleRate << " ms");
+        CHECK (latency < previous);
+        CHECK (proc->getLatencySamples() == latency); // reported to the host (Live off)
+        previous = latency;
+
+        // The named note (A3 or E4, concert) is still tracked and harmonized.
+        const auto note = choice == 1 ? 57.0f : 64.0f;
+        runThrough (*proc, harmonicTone (ih::midiToFrequency (note), sampleRate, 24000, brassSpectrum()));
+        const auto snap = proc->getTrackingSnapshot();
+        REQUIRE (snap.voiced);
+        CHECK (std::abs (ih::centsBetween (snap.frequency, ih::midiToFrequency (note))) < 10.0f);
+    }
+    CHECK (1000.0 * previous / sampleRate < 10.5); // E4 and up
+
+    // Aligned mode still lines your sound up exactly with the new delay.
+    setParam (*proc, ParamIDs::harmony, 0.0f);
+    const auto input = whiteNoise (24000, 0.2);
+    const auto output = runThrough (*proc, input);
+    for (int i = previous + 2000; i < output.getNumSamples(); ++i)
+        REQUIRE (output.getSample (0, i) == input[static_cast<size_t> (i - previous)]);
 }

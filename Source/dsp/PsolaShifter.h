@@ -19,6 +19,12 @@ namespace ih
 class PsolaShifter
 {
 public:
+    /** A grain may sit up to this many periods after the newest pitch mark. The next
+        mark will be about a period later, so the newest one is the nearest either way
+        (with room for the pitch to rise by a few semitones), and the shifter does not
+        have to wait for the next mark. Lowers the latency by this many periods. */
+    static constexpr float markLookahead = 0.4f;
+
     void prepare (int bufferSize);
     void reset() noexcept;
 
@@ -27,8 +33,23 @@ public:
     float getRatio() const noexcept { return ratio; }
 
     /** Places grains for all marks available so far, then writes numSamples of
-        output for absolute positions [readPosition, readPosition + numSamples). */
-    void render (const PitchMarker& marker, std::int64_t readPosition, float* output, int numSamples) noexcept;
+        output for absolute positions [readPosition, readPosition + numSamples).
+
+        planPosition is the latest read position that can come before the marks next
+        change. Decisions (where a voice starts, whether to skip ahead) use it rather
+        than readPosition, so they do not depend on how the host splits its blocks. */
+    void render (const PitchMarker& marker, std::int64_t readPosition, std::int64_t planPosition,
+                 float* output, int numSamples) noexcept;
+
+    // For tests:
+    /** Grain samples cut off because their output time had already been played.
+        Always 0: such grains are skipped instead (see getCatchUps()). */
+    std::int64_t getLateSamples() const noexcept { return lateSamples; }
+    /** Times the shifter skipped ahead because it had fallen behind the output. This
+        happens around gaps in pitch tracking, but should never happen on a steady
+        note: that would mean the engine's latency is too short. */
+    std::int64_t getCatchUps() const noexcept { return catchUps; }
+    void clearStats() noexcept { lateSamples = 0; catchUps = 0; }
 
 private:
     void addGrain (const PitchMarker& marker, double markPosition, double synthPosition,
@@ -39,6 +60,8 @@ private:
     double synthPos = 0.0;
     bool active = false;
     float ratio = 1.0f;
+    std::int64_t lateSamples = 0;
+    std::int64_t catchUps = 0;
 };
 
 } // namespace ih

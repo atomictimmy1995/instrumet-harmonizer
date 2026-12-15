@@ -159,6 +159,6 @@ TEST_CASE ("Humanize delays the voice; no humanize means no delay", "[voice]")
         if (amount == 0.0f)
             CHECK (peakAt == 1000);
         else
-            CHECK (std::abs (1000.0 * voice.getDelaySamples() / sr - 14.0) < 0.1); // voice 0: 14 ms
+            CHECK (std::abs (1000.0 * voice.getDelaySamples() / sr - 5.0) < 0.1); // voice 0: 5 ms
     }
 }

@@ -172,6 +172,29 @@ InstrumentHarmonizerEditor::InstrumentHarmonizerEditor (InstrumentHarmonizerProc
     addAndMakeVisible (liveToggle);
     liveAttachment = std::make_unique<ButtonAttachment> (apvts, ParamIDs::live, liveToggle);
 
+    allOffButton.setClickingTogglesState (false);
+    allOffButton.setColour (juce::TextButton::buttonColourId, panel.brighter (0.1f));
+    allOffButton.setColour (juce::TextButton::buttonOnColourId, accent);
+    allOffButton.setColour (juce::TextButton::textColourOnId, background);
+    allOffButton.setTooltip ("Turn all harmonies off (your sound keeps playing). Select a button to turn them back on.");
+    allOffButton.onClick = [this] { processorRef.setHarmonyOn (false); updateTracking(); };
+    addAndMakeVisible (allOffButton);
+
+    lowestNoteLabel.setText ("Lowest note", juce::dontSendNotification);
+    lowestNoteLabel.setColour (juce::Label::textColourId, dimText);
+    lowestNoteLabel.setJustificationType (juce::Justification::centredRight);
+    addAndMakeVisible (lowestNoteLabel);
+    lowestNoteBox.addItemList (InstrumentHarmonizerProcessor::getLowestNoteChoices(), 1);
+    lowestNoteBox.setColour (juce::ComboBox::backgroundColourId, panel);
+    lowestNoteBox.setColour (juce::ComboBox::outlineColourId, panel.brighter (0.2f));
+    lowestNoteBox.setTooltip ("The lowest note you will play (concert pitch). A higher setting makes the harmonies "
+                              "follow you sooner, but notes below it are not harmonized.");
+    addAndMakeVisible (lowestNoteBox);
+    lowestNoteAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, ParamIDs::lowestNote, lowestNoteBox);
+    latencyLabel.setColour (juce::Label::textColourId, dimText);
+    latencyLabel.setTooltip ("How far the harmonies trail your sound");
+    addAndMakeVisible (latencyLabel);
+
     // Edit panel.
     editTitle.setFont (juce::FontOptions (15.0f, juce::Font::bold));
     editTitle.setColour (juce::Label::textColourId, juce::Colours::white);
@@ -287,6 +310,13 @@ bool InstrumentHarmonizerEditor::keyPressed (const juce::KeyPress& key)
         if (code == juce::KeyPress::numberPad1 + i || character == static_cast<juce::juce_wchar> ('1' + i))
             preset = i;
 
+    if (code == juce::KeyPress::numberPad0 || character == '0')
+    {
+        processorRef.setHarmonyOn (false);
+        updateTracking();
+        return true;
+    }
+
     const auto current = processorRef.getActivePreset();
     if (code == juce::KeyPress::numberPadAdd || character == '+' || character == '=')
         preset = ih::presetForTarget (ih::midiTargetNext, current);
@@ -327,6 +357,12 @@ void InstrumentHarmonizerEditor::updateTracking()
     snapshot = processorRef.getTrackingSnapshot();
 
     const auto active = processorRef.getActivePreset();
+    const auto harmonyOn = processorRef.isHarmonyOn();
+    allOffButton.setToggleState (! harmonyOn, juce::dontSendNotification);
+
+    const auto rate = processorRef.getSampleRate();
+    latencyLabel.setText (rate > 0.0 ? "delay " + juce::String (1000.0 * processorRef.getEngineLatencySamples() / rate, 1) + " ms" : juce::String(),
+                          juce::dontSendNotification);
     for (int i = 0; i < ih::numPresets; ++i)
     {
         std::array<int, ih::voicesPerPreset> intervals {};
@@ -335,7 +371,7 @@ void InstrumentHarmonizerEditor::updateTracking()
 
         auto& button = presetButtons[static_cast<size_t> (i)];
         button.setContent (processorRef.getPresetName (i), ih::describeIntervals (intervals), i + 1);
-        button.setToggleState (i == active, juce::dontSendNotification);
+        button.setToggleState (harmonyOn && i == active, juce::dontSendNotification);
     }
 
     // Edit panel: reload when the active button changes, or after a reset or reload,
@@ -370,6 +406,7 @@ void InstrumentHarmonizerEditor::updateTracking()
         juce::String title;
         if (t == ih::midiTargetNext)          title = "Next button";
         else if (t == ih::midiTargetPrevious) title = "Previous button";
+        else if (t == ih::midiTargetOff)      title = "All off";
         else                                  title = juce::String (t + 1) + "  " + processorRef.getPresetName (t);
         midiRows[static_cast<size_t> (t)].setContent (title, describe (t), learning == t, t == active);
     }
@@ -435,7 +472,8 @@ void InstrumentHarmonizerEditor::paint (juce::Graphics& g)
         const auto caption = presetButtons[0].getBounds().getUnion (presetButtons[3].getBounds())
                                  .translated (0, -22).withHeight (18).reduced (4, 0);
         g.drawText ("Harmony buttons", caption, juce::Justification::centredLeft);
-        g.drawText ("Keyboard or numpad: 1-8 select, + / - step", caption, juce::Justification::centredRight);
+        g.drawText ("Keyboard or numpad: 1-8 select, + / - step, 0 all off",
+                    caption.withTrimmedRight (allOffButton.getWidth() + 14), juce::Justification::centredRight);
     }
 
     // Edit and MIDI panels.
@@ -487,8 +525,13 @@ void InstrumentHarmonizerEditor::resized()
 
     // Bottom: input meter and the Live switch.
     auto bottom = area.removeFromBottom (30);
-    liveToggle.setBounds (bottom.removeFromRight (260));
-    bottom.removeFromRight (20);
+    liveToggle.setBounds (bottom.removeFromRight (250));
+    bottom.removeFromRight (16);
+    latencyLabel.setBounds (bottom.removeFromRight (100));
+    lowestNoteBox.setBounds (bottom.removeFromRight (120));
+    bottom.removeFromRight (4);
+    lowestNoteLabel.setBounds (bottom.removeFromRight (90));
+    bottom.removeFromRight (16);
     meterArea = bottom.withSizeKeepingCentre (bottom.getWidth(), 10);
     area.removeFromBottom (14);
 
@@ -506,7 +549,8 @@ void InstrumentHarmonizerEditor::resized()
             inner.removeFromTop (rowGap);
             for (int c = 0; c < 4; ++c)
             {
-                const auto target = r < 2 ? r * 4 + c : (c == 0 ? ih::midiTargetNext : c == 1 ? ih::midiTargetPrevious : -1);
+                const auto target = r < 2 ? r * 4 + c
+                                          : (c == 0 ? ih::midiTargetNext : c == 1 ? ih::midiTargetPrevious : c == 2 ? ih::midiTargetOff : -1);
                 auto cell = line.removeFromLeft (width);
                 line.removeFromLeft (gap);
                 if (target >= 0)
@@ -553,4 +597,8 @@ void InstrumentHarmonizerEditor::resized()
         for (int col = 0; col < 4; ++col)
             presetButtons[static_cast<size_t> (row * 4 + col)].setBounds (rowArea.removeFromLeft (buttonWidth).reduced (4));
     }
+
+    // All off sits at the right end of the "Harmony buttons" caption line.
+    const auto& lastInRow = presetButtons[3].getBounds();
+    allOffButton.setBounds (lastInRow.getRight() - 110, lastInRow.getY() - 30, 110, 26);
 }

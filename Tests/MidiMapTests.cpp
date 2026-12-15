@@ -14,6 +14,7 @@ TEST_CASE ("Default MIDI bindings put buttons 1-8 on notes 36-43", "[midi]")
         CHECK (bindings[static_cast<size_t> (i)] == noteBinding (36 + i));
     CHECK (bindings[midiTargetNext] == bindingNone);
     CHECK (bindings[midiTargetPrevious] == bindingNone);
+    CHECK (bindings[midiTargetOff] == bindingNone);
 }
 
 TEST_CASE ("Bindings are described in words", "[midi]")
@@ -50,6 +51,7 @@ TEST_CASE ("Next and Previous wrap around the eight buttons", "[midi]")
     CHECK (presetForTarget (midiTargetPrevious, 5) == 4);
     CHECK (presetForTarget (3, 6) == 3);
     CHECK (presetForTarget (-1, 6) == 6);
+    CHECK (presetForTarget (midiTargetOff, 6) == 6);
 }
 
 TEST_CASE ("A footswitch CC fires once per press", "[midi]")
